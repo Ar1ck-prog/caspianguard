@@ -1,0 +1,30 @@
+00:55:26 INFO    review: ПРИНЯТО  img0.jpg (1 рамок)
+00:55:26 INFO    review: УДАЛЕНО  img1.jpg
+00:55:35 INFO    merge: Собираю датасет в C:\caspianguard\data\merged
+00:55:51 INFO    merge: [kyriaki-kylili-wwang/floating-litter-detection] фото: 6354 (фон 0), рамки: {'other_trash': 22999, 'bottle': 8685, 'plastic_bag': 8574}, выброшено рамок: 0
+00:55:51 WARNING merge: [abdelaadimkhriss/ocean-plastics-waste-detection-float-plastics] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:55:53 INFO    merge: [plastic-detection-ai/floating-trash-qitir] фото: 913 (фон 0), рамки: {'bottle': 235, 'plastic_bag': 232, 'other_trash': 227, 'can': 219}, выброшено рамок: 0
+00:55:53 INFO    merge: [pfefloatingdebris/floating-marine-litter-detection] своей валидации нет — выделил 101 фото
+00:55:54 INFO    merge: [pfefloatingdebris/floating-marine-litter-detection] фото: 651 (фон 58), рамки: {'plastic_bag': 1336, 'bottle': 1341, 'other_trash': 3649, 'can': 38}, выброшено рамок: 286
+00:55:55 INFO    merge: [floatinggarbage/floating_garbage-detection] фото: 375 (фон 0), рамки: {'bottle': 163, 'other_trash': 177, 'plastic_bag': 57}, выброшено рамок: 0
+00:56:10 INFO    merge: [yolo-9zujl/trashcan-u76xt] фото: 5290 (фон 480), рамки: {'other_trash': 3918, 'plastic_bag': 992, 'net_rope': 244, 'can': 459, 'bottle': 126}, выброшено рамок: 6502
+00:56:19 INFO    merge: [jeevi/underwater_trash_detection-l7pgg] фото: 4275 (фон 333), рамки: {'other_trash': 6473, 'can': 168, 'plastic_bag': 1670, 'bottle': 1824}, выброшено рамок: 0
+00:56:19 WARNING merge: [polarizationdaolucolor/fishing-net-detection] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:56:19 WARNING merge: [isep-br41z/nets-dhuzm] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:56:19 WARNING merge: [lokidan/ghost-nets-l1pmz] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:56:19 WARNING merge: [cuizh/water-rescue-dataset] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:56:19 WARNING merge: [datnguyenworkspace/swimming-and-drowning-detection-pu5hs-yndid] не скачан — пропускаю. Запусти data\download_roboflow.py
+00:56:19 INFO    merge: Твоих проверенных фото: 0 (в train каждое повторено 3 раз)
+00:56:19 INFO    merge: ======================================================================
+00:56:19 INFO    merge: класс                 train       val      test
+00:56:19 INFO    merge: bottle                10789      1335       250
+00:56:19 INFO    merge: plastic_bag           11262      1363       236
+00:56:19 INFO    merge: can                     714       125        45
+00:56:19 INFO    merge: net_rope                182        62         0
+00:56:19 INFO    merge: other_trash           31172      3894      2377
+00:56:19 INFO    merge: person_in_water           0         0         0
+00:56:19 INFO    merge: ФОТО всего            14798      2225       835
+00:56:19 INFO    merge:   из них фон            746       114        11
+00:56:19 INFO    merge: ======================================================================
+00:56:19 WARNING merge: Мало примеров (<500 рамок в train) у классов: net_rope, person_in_water — добавь свои фото!
+00:56:19 INFO    merge: Готово: C:\caspianguard\data\merged\data.yaml

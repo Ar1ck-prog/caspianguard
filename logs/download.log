@@ -1,0 +1,56 @@
+00:46:22 INFO    download: Датасетов к загрузке: 12
+00:46:22 INFO    download: [1/12] kyriaki-kylili-wwang/floating-litter-detection v4
+00:46:27 INFO    download:   скачано 1 МБ 1%
+00:46:30 INFO    download:   скачано 34 МБ 30%
+00:46:33 INFO    download:   скачано 63 МБ 56%
+00:46:36 INFO    download:   скачано 105 МБ 93%
+00:46:50 INFO    download:   готово: 6354 фото, лицензия CC BY 4.0
+00:46:50 INFO    download: [2/12] abdelaadimkhriss/ocean-plastics-waste-detection-float-plastics v13
+00:48:39 INFO    download:   скачано 1 МБ 1%
+00:48:42 INFO    download:   скачано 34 МБ 17%
+00:48:45 INFO    download:   скачано 70 МБ 35%
+00:48:48 INFO    download:   скачано 110 МБ 56%
+00:48:51 INFO    download:   скачано 140 МБ 71%
+00:48:54 INFO    download:   скачано 176 МБ 89%
+00:49:02 ERROR   download:   ОШИБКА: [Errno 2] No such file or directory: 'C:\\caspianguard\\data\\raw\\abdelaadimkhriss__ocean-plastics-waste-detection-float-plastics__v13\\train\\images\\an-empty-beer-bottle-floating-in-a-pond-the-bottle-is-floating-at-a-slight-angle-and-the-pond-is-filled-with-dirty-water-and-algae-2GH6XX5_jpg.rf.91e8e66df231b82ca33a6a3d6d70163f.jpg'
+00:49:02 INFO    download: [3/12] plastic-detection-ai/floating-trash-qitir v2
+00:50:11 INFO    download:   скачано 1 МБ 3%
+00:50:14 INFO    download:   скачано 35 МБ 100%
+00:50:16 INFO    download:   готово: 913 фото, лицензия CC BY 4.0
+00:50:16 INFO    download: [4/12] pfefloatingdebris/floating-marine-litter-detection v10
+00:50:41 INFO    download:   скачано 1 МБ 0%
+00:50:44 INFO    download:   скачано 36 МБ 7%
+00:50:47 INFO    download:   скачано 67 МБ 12%
+00:50:50 INFO    download:   скачано 102 МБ 19%
+00:50:53 INFO    download:   скачано 138 МБ 25%
+00:50:56 INFO    download:   скачано 172 МБ 32%
+00:50:59 INFO    download:   скачано 197 МБ 36%
+00:51:02 INFO    download:   скачано 235 МБ 43%
+00:51:05 INFO    download:   скачано 274 МБ 50%
+00:51:08 INFO    download:   скачано 309 МБ 57%
+00:51:11 INFO    download:   скачано 347 МБ 64%
+00:51:14 INFO    download:   скачано 381 МБ 70%
+00:51:17 INFO    download:   скачано 413 МБ 76%
+00:51:20 INFO    download:   скачано 448 МБ 82%
+00:51:23 INFO    download:   скачано 485 МБ 89%
+00:51:26 INFO    download:   скачано 522 МБ 96%
+00:51:30 INFO    download:   скачано 541 МБ 99%
+00:51:33 INFO    download:   готово: 664 фото, лицензия CC BY 4.0
+00:51:33 INFO    download: [5/12] floatinggarbage/floating_garbage-detection v7
+00:52:23 INFO    download:   скачано 1 МБ 15%
+00:52:24 INFO    download:   готово: 375 фото, лицензия CC BY 4.0
+00:52:24 INFO    download: [6/12] yolo-9zujl/trashcan-u76xt v4
+00:53:54 INFO    download:   скачано 1 МБ 1%
+00:53:57 INFO    download:   скачано 33 МБ 24%
+00:54:00 INFO    download:   скачано 67 МБ 49%
+00:54:03 INFO    download:   скачано 103 МБ 75%
+00:54:24 INFO    download:   готово: 7299 фото, лицензия CC BY 4.0
+00:54:24 INFO    download: [7/12] jeevi/underwater_trash_detection-l7pgg v2
+00:55:09 INFO    download:   скачано 1 МБ 1%
+00:55:12 INFO    download:   скачано 33 МБ 17%
+00:55:15 INFO    download:   скачано 67 МБ 34%
+00:55:18 INFO    download:   скачано 100 МБ 50%
+00:55:21 INFO    download:   скачано 132 МБ 66%
+00:55:24 INFO    download:   скачано 168 МБ 84%
+00:55:26 INFO    review: ПРИНЯТО  img0.jpg (1 рамок)
+00:55:26 INFO    review: УДАЛЕНО  img1.jpg

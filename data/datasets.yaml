@@ -1,0 +1,168 @@
+# =====================================================================
+#  Датасеты с Roboflow Universe и маппинг их классов в наши 6 классов.
+#  Наши классы (см. config.yaml): bottle, plastic_bag, can, net_rope, other_trash, person_in_water
+#
+#  map:  "класс в чужом датасете": наш_класс   (или null — выбросить рамку)
+#  Регистр букв и пробелы по краям не важны.
+#  max_images: ограничить количество фото из датасета (null = брать все).
+#  enabled: false — временно не использовать датасет.
+#
+#  Все датасеты ниже под лицензией CC BY 4.0 — их можно использовать,
+#  указав авторов (файл ATTRIBUTION.md создаётся автоматически).
+# =====================================================================
+
+datasets:
+
+  # ---------------- Мусор на поверхности воды (верхняя камера) ----------------
+
+  - id: kyriaki-kylili-wwang/floating-litter-detection    # ~6.4k фото, снято ДРОНОМ сверху
+    version: 4
+    domain: surface
+    max_images: 3000             # вид сверху не похож на вид с лодки, и тут очень много other_trash
+    map:
+      bottles: bottle
+      softplastic: plastic_bag
+      hardplastic: other_trash
+      polystyrene: other_trash
+      masks: other_trash
+
+  - id: abdelaadimkhriss/ocean-plastics-waste-detection-float-plastics   # ~5k фото
+    version: 13
+    domain: surface
+    map:
+      Plastic Bottles: bottle
+      Glass Bottles: bottle
+      Plastic Bags: plastic_bag
+      Beverage Cans: can
+      Plastics Trash: other_trash
+      Plastics Container: other_trash
+      Plastic wastes: other_trash
+
+  - id: plastic-detection-ai/floating-trash-qitir          # ~900 фото, много банок
+    version: 2
+    domain: surface
+    map:
+      bottle: bottle
+      can: can
+      wrapper: plastic_bag
+      plastic: other_trash
+
+  - id: pfefloatingdebris/floating-marine-litter-detection  # ~660 фото
+    version: 10
+    domain: surface
+    map:
+      Plastic bottle: bottle
+      Plastic bag: plastic_bag
+      Can: can
+      Plastic packaging: other_trash
+      Plastic: other_trash
+      Plastic cup: other_trash
+      Juice box: other_trash
+      Bottle cap: other_trash
+      Undefined trash: other_trash
+      Wood: null                 # дерево — не мусор, не собираем
+
+  - id: floatinggarbage/floating_garbage-detection         # ~375 фото
+    version: 7
+    domain: surface
+    map:
+      Bottle: bottle
+      polythene: plastic_bag
+      Bottle_Cape: other_trash
+      Mask: other_trash
+      Corksheet: other_trash
+
+  # ---------------- Мусор под водой (нижняя камера-эндоскоп) ----------------
+
+  - id: yolo-9zujl/trashcan-u76xt                           # TrashCan 1.0 (Univ. of Minnesota), ~7.3k фото
+    version: 4
+    domain: underwater
+    map:
+      trash_bottle: bottle
+      trash_bag: plastic_bag
+      trash_snack_wrapper: plastic_bag
+      trash_can: can             # в TrashCan "trash_can" — это банка, а не урна
+      trash_net: net_rope
+      trash_rope: net_rope
+      trash_unknown_instance: other_trash
+      trash_container: other_trash
+      trash_cup: other_trash
+      trash_pipe: other_trash
+      trash_wreckage: other_trash
+      trash_tarp: other_trash
+      trash_clothing: other_trash
+      trash_branch: null         # ветки — природа
+      animal_fish: null          # животных и растения не трогаем —
+      animal_crab: null          # такие фото учат модель НЕ путать их с мусором
+      animal_eel: null
+      animal_etc: null
+      animal_shells: null
+      animal_starfish: null
+      plant: null
+      rov: null                  # подводный робот на кадре
+
+  - id: jeevi/underwater_trash_detection-l7pgg              # ~4.7k фото
+    version: 2
+    domain: underwater
+    map:
+      pbottle: bottle
+      gbottle: bottle
+      pbag: plastic_bag
+      can: can
+      glove: other_trash
+      Mask: other_trash
+      cellphone: other_trash
+      tire: other_trash
+
+  # ---------------- Сети и верёвки ----------------
+
+  - id: polarizationdaolucolor/fishing-net-detection        # ~2.3k фото
+    version: 3
+    domain: mixed
+    map:
+      fishing net: net_rope
+      fish net: net_rope
+      fishing-net: net_rope
+      rope: net_rope
+      bundle of ropes: net_rope
+      spring fish trap: net_rope
+      circular fish trap: net_rope
+      eel fish trap: net_rope
+      tire: other_trash
+      other objects: other_trash
+      hole: null                 # "дырка в сети" — нам не нужно
+      no holes: null
+      wood: null
+
+  - id: isep-br41z/nets-dhuzm                               # ~700 фото
+    version: 1
+    domain: mixed
+    map:
+      fishing net: net_rope
+
+  - id: lokidan/ghost-nets-l1pmz                            # 82 фото "сетей-призраков"
+    version: 1
+    domain: underwater
+    map:
+      Ghost-Nets: net_rope
+
+  # ---------------- Человек в воде (тревога) ----------------
+  # Ограничиваем количество, чтобы людей не было больше, чем мусора.
+
+  - id: cuizh/water-rescue-dataset                          # открытая вода
+    version: 1
+    domain: surface
+    max_images: 2500
+    map:
+      swimmer: person_in_water
+      drowning: person_in_water
+      float: null                # спасательные круги и т.п.
+
+  - id: datnguyenworkspace/swimming-and-drowning-detection-pu5hs-yndid   # в основном бассейны
+    version: 3
+    domain: surface
+    max_images: 3000
+    map:
+      Swimming: person_in_water
+      Drowning: person_in_water
+      Person out of water: null  # человек на берегу — НЕ тревога, модель должна это различать

@@ -13,3 +13,6 @@ pyyaml>=6.0                 # чтение config.yaml
 requests>=2.32              # Roboflow / Gemini / Supabase через обычные HTTP-запросы
 pyserial>=3.5               # USB Serial (ESP32) и GPS NEO-6M
 pytest>=8                   # автотесты
+
+# CLIP для YOLO-World (авторазметка). Ставится из GitHub, нужен установленный git.
+clip @ git+https://github.com/ultralytics/CLIP.git

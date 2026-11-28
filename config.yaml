@@ -1,0 +1,63 @@
+# =====================================================================
+#  CaspianGuard AI — все настройки проекта в одном файле.
+#  Секреты (ключи) НЕ здесь, а в .env.
+#  Пути можно писать относительно папки проекта (C:\caspianguard).
+# =====================================================================
+
+project:
+  log_level: INFO           # DEBUG — подробно, INFO — обычно, WARNING — только проблемы
+  log_dir: logs
+
+# Целевые классы. Порядок = номер класса в YOLO (0, 1, 2 ...).
+# НЕ меняй порядок после того, как модель обучена!
+classes:
+  - bottle            # 0 бутылки (пластик, стекло)
+  - plastic_bag       # 1 пакеты, плёнка, мягкий пластик
+  - can               # 2 банки (алюминий, жесть)
+  - net_rope          # 3 сети, верёвки, ловушки
+  - other_trash       # 4 прочий мусор
+  - person_in_water   # 5 человек в воде (ТРЕВОГА)
+
+# ---------------------------------------------------------------------
+# Этап 1. Данные
+# ---------------------------------------------------------------------
+data:
+  datasets_file: data/datasets.yaml   # список датасетов Roboflow и маппинг классов
+  raw_dir: data/raw                   # сюда скачиваются датасеты
+  merged_dir: data/merged             # итоговый объединённый датасет для обучения
+  export_format: yolov8               # формат выгрузки Roboflow (YOLO txt)
+  keep_zips: false                    # хранить ли скачанные архивы
+  seed: 42                            # для воспроизводимого перемешивания
+  val_ratio: 0.15                     # доля на проверку, если в датасете нет своей валидации
+  background_fraction: 0.10           # сколько фото БЕЗ объектов оставлять (от числа фото с объектами)
+
+  # Твои собственные фото после проверки в tools/review.py
+  my_photos_dir: data/my_photos       # сюда кладёшь фото с берега
+  autolabeled_dir: data/autolabeled   # результат авторазметки (ещё не проверено)
+  reviewed_dir: data/reviewed         # проверенные тобой фото (идут в обучение)
+  rejected_dir: data/rejected         # отбракованные фото
+  my_photos_oversample: 3             # свои фото важнее чужих: в обучении повторяются N раз
+
+# ---------------------------------------------------------------------
+# Авторазметка (tools/autolabel.py)
+# ---------------------------------------------------------------------
+autolabel:
+  backend: auto              # auto | yoloworld | gemini   (auto = YOLO-World, при ошибке — Gemini)
+  gemini_when_empty: false   # true: если YOLO-World ничего не нашёл, спросить ещё и Gemini
+  yoloworld_model: yolov8l-worldv2.pt   # s/m/l/x — чем больше, тем точнее и медленнее
+  conf: 0.05                 # порог уверенности YOLO-World (ниже = больше рамок; лишние легко удалить в review.py)
+  iou: 0.5
+  imgsz: 960
+  gemini_model: gemini-flash-latest
+  # Текстовые подсказки для YOLO-World: класс -> что искать на фото.
+  # person_in_water здесь НЕТ специально: YOLO-World путает любой мусор в воде с "человеком".
+  prompts:
+    bottle: [plastic bottle, glass bottle, bottle]
+    plastic_bag: [plastic bag, plastic film, wrapper]
+    can: [aluminum can, soda can, tin can]
+    net_rope: [fishing net, rope, tangled rope]
+    other_trash: [plastic trash, styrofoam, garbage, cup, plastic container, floating debris, litter]
+  # Людей ищет обычная YOLO (обучена на COCO, класс "person" — надёжно).
+  # Внимание: человек на берегу тоже будет размечен — удали такую рамку в review.py.
+  person_model: yolo26l.pt
+  person_conf: 0.35
