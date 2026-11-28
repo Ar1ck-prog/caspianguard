@@ -12,7 +12,15 @@ python-dotenv>=1.2          # чтение секретов из .env
 pyyaml>=6.0                 # чтение config.yaml
 requests>=2.32              # Roboflow / Gemini / Supabase через обычные HTTP-запросы
 pyserial>=3.5               # USB Serial (ESP32) и GPS NEO-6M
+lap>=0.5.12                 # нужен трекеру ByteTrack
 pytest>=8                   # автотесты
+
+# Экспорт модели (training/export.py): ONNX и NCNN для Raspberry Pi
+onnx>=1.12,<2
+onnxslim>=0.1.82
+onnxruntime>=1.20
+ncnn>=1.0.20250503
+pnnx>=20250530
 
 # CLIP для YOLO-World (авторазметка). Ставится из GitHub, нужен установленный git.
 clip @ git+https://github.com/ultralytics/CLIP.git

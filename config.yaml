@@ -8,6 +8,26 @@ project:
   log_level: INFO           # DEBUG — подробно, INFO — обычно, WARNING — только проблемы
   log_dir: logs
 
+# ---------------------------------------------------------------------
+# РЕЖИМ РАБОТЫ "мозга":
+#   shore   — на ПК на берегу: видеокарта, команды на ESP32 по Wi-Fi (UDP), GPS фейковый
+#   onboard — на Raspberry Pi 5 на лодке: модель NCNN, ESP32 по USB-кабелю, настоящий GPS
+# ---------------------------------------------------------------------
+mode: shore
+
+shore:
+  model: models/caspianguard.pt
+  device: 0                 # видеокарта
+  link: udp                 # udp | serial | dry   (dry = ничего не отправлять, только показывать)
+  gps: fake                 # fake | serial
+  view: true                # окно отладки
+onboard:
+  model: models/caspianguard_ncnn_model
+  device: cpu
+  link: serial
+  gps: serial
+  view: false               # на лодке нет монитора (поставь true, если подключил экран)
+
 # Целевые классы. Порядок = номер класса в YOLO (0, 1, 2 ...).
 # НЕ меняй порядок после того, как модель обучена!
 classes:
@@ -61,3 +81,116 @@ autolabel:
   # Внимание: человек на берегу тоже будет размечен — удали такую рамку в review.py.
   person_model: yolo26l.pt
   person_conf: 0.35
+  # backend: trained — наша обученная модель (после этапа 2 это самый точный вариант)
+  trained_model: models/caspianguard.pt
+  trained_conf: 0.25
+
+# ---------------------------------------------------------------------
+# Этап 2. Обучение
+# ---------------------------------------------------------------------
+training:
+  base_model: yolo26n.pt        # nano: быстрая, подходит для Raspberry Pi 5
+  run_name: caspianguard_v1     # имя папки в runs/
+  epochs: 80
+  patience: 20                  # стоп, если 20 эпох подряд нет улучшения
+  imgsz: 640
+  batch: 32                     # если "CUDA out of memory" — поставь 16
+  workers: 8
+  device: 0                     # 0 = первая видеокарта, cpu = процессор
+  # Встроенные аугментации Ultralytics
+  hsv_h: 0.03                   # сдвиг оттенка (вода бывает синей, зелёной, бурой)
+  hsv_s: 0.7
+  hsv_v: 0.45                   # яркость (солнце / пасмурно)
+  degrees: 5                    # небольшой наклон (качка лодки)
+  fliplr: 0.5
+  mosaic: 1.0
+  # Наши подводные аугментации (training/underwater_aug.py): делаем доп. копии части фото
+  underwater:
+    fraction: 0.30              # для какой доли train-фото сделать "подводную" копию
+    p_tint: 0.8                 # синий/зелёный оттенок
+    p_turbidity: 0.6            # мутность (дымка + низкий контраст)
+    p_glare: 0.4                # солнечные блики
+    p_blur: 0.5                 # размытие (движение, расфокус)
+    p_noise: 0.3                # шум матрицы камеры
+  report_dir: training/reports
+  errors_per_type: 40           # сколько примеров ошибок каждого вида сохранить
+  export_formats: [onnx, ncnn]
+  models_dir: models            # сюда кладётся итоговая модель caspianguard.pt / .onnx / _ncnn_model
+
+# ---------------------------------------------------------------------
+# Этап 3. Программа зрения (vision/)
+# ---------------------------------------------------------------------
+cameras:
+  front:                    # верхняя камера, смотрит вперёд по курсу (по ней рулим)
+    enabled: true
+    # source: номер USB-камеры (0, 1, 2...), путь к видеофайлу, адрес потока (rtsp://..., http://...)
+    #         или "picamera" (камера Raspberry Pi на шлейфе). Можно задать отдельно для режимов.
+    source: {shore: 0, onboard: 0}
+    width: 640
+    height: 480
+    fps: 30
+    conf: 0.35              # порог уверенности для этой камеры
+    hfov_deg: 70            # угол обзора камеры по горизонтали (для расчёта угла поворота)
+  under:                    # нижняя камера-эндоскоп под водой
+    enabled: true
+    source: {shore: 1, onboard: 2}
+    width: 640
+    height: 480
+    fps: 30
+    conf: 0.30              # под водой картинка хуже — порог ниже
+    hfov_deg: 60
+
+detector:
+  imgsz: 640
+  tracker: bytetrack.yaml   # ByteTrack: один объект = один номер, считается один раз
+  class_conf:               # свои пороги для отдельных классов (поверх порога камеры)
+    person_in_water: 0.45   # тревога должна быть уверенной
+  loop_video: true          # видеофайл крутить по кругу
+
+decision:
+  target_classes: [bottle, plastic_bag, can, net_rope, other_trash]
+  alarm_class: person_in_water
+  alarm_frames: 3           # сколько кадров подряд нужно увидеть человека для тревоги (защита от случайностей)
+  alarm_hold_s: 5           # сколько секунд держать СТОП после того, как человек пропал из кадра
+  approach_speed: 45        # мощность моторов при подходе к мусору, %
+  turn_gain: 1.5            # сила поворота на каждый градус отклонения цели
+  max_turn: 35              # максимальная разница мощности для поворота
+  close_area: 0.10          # рамка занимает >10% кадра — мусор рядом
+  close_bottom: 0.85        # или нижний край рамки ниже 85% высоты кадра
+  collect_s: 4              # сколько секунд плыть вперёд со включённым сборщиком
+  collect_speed: 35
+  lost_s: 1.5               # цель пропала дольше — переходим в патруль
+  under_collect: true       # нижняя камера видит мусор — включить сборщик
+  patrol:                   # зигзаг: прямо — поворот налево — прямо — поворот направо ...
+    speed: 40
+    leg_s: 6
+    turn_s: 2.5
+    turn: 30
+
+motor_link:
+  udp_host: 192.168.4.1     # адрес ESP32 в её собственной сети Wi-Fi
+  udp_port: 4210
+  serial_port: auto         # auto = найти ESP32 самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
+  serial_baud: 115200
+  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe ESP32 = 1 с)
+  status_timeout_s: 2       # нет ответа от ESP32 дольше — "связи нет" в окне
+
+gps:
+  serial_port: /dev/ttyAMA0 # NEO-6M на пинах Pi (UART). Через USB-переходник: /dev/ttyUSB1
+  baud: 9600
+  fake_start: [43.6460, 51.1580]   # примерно у набережной Актау (поменяй на своё место запуска)
+  fake_max_speed_mps: 0.6          # скорость лодки при 100% мощности (для фейкового GPS)
+
+events:
+  db_path: vision/events.sqlite     # локальная очередь: ничего не теряется без интернета
+  crops_dir: vision/crops           # обрезанные фото найденных объектов
+  min_conf: 0.40                    # событие пишется, если уверенность выше
+  min_frames: 3                     # и объект был виден минимум столько кадров
+  upload_interval_s: 15             # как часто пытаться отправить в Supabase
+  boat_id: caspianguard-1
+  table: detections
+  bucket: detections
+
+debug_view:
+  max_width: 1600                   # ширина окна (обе камеры рядом)
+  record: ""                        # путь для записи видео с рамками, например runs/demo.mp4 ("" = не писать)

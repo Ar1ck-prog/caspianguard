@@ -1,0 +1,229 @@
+"""CaspianGuard AI — главная программа зрения.
+
+Запуск (из папки проекта):
+    .venv\\Scripts\\python.exe -m vision.main                       # режим из config.yaml (shore/onboard)
+    .venv\\Scripts\\python.exe -m vision.main --front video.mp4 --under video2.mp4   # тест на видеофайлах
+    .venv\\Scripts\\python.exe -m vision.main --dry-run             # без отправки команд на ESP32
+    .venv\\Scripts\\python.exe -m vision.main --benchmark 300 --no-view   # замер FPS
+На Raspberry Pi:
+    python -m vision.main --mode onboard
+"""
+from __future__ import annotations
+
+import argparse
+import statistics
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.config import load_config  # noqa: E402
+from common.log import setup_logging  # noqa: E402
+from vision.capture import FrameSource  # noqa: E402
+from vision.decision import DecisionMaker  # noqa: E402
+from vision.detector import Detector  # noqa: E402
+from vision.events import Event, EventStore, now_iso  # noqa: E402
+from vision.gps import FakeGps, SerialGps  # noqa: E402
+from vision.motor_link import make_link  # noqa: E402
+from vision.protocol import Command  # noqa: E402
+from vision.tracker import TrackRegistry  # noqa: E402
+
+
+def parse_source(src):
+    if isinstance(src, str) and src.strip().lstrip("-").isdigit():
+        return int(src)
+    return src
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="CaspianGuard AI — зрение и управление лодкой")
+    ap.add_argument("--mode", choices=["shore", "onboard"], help="переопределить mode из config.yaml")
+    ap.add_argument("--front", help="источник верхней камеры: номер, файл или URL")
+    ap.add_argument("--under", help="источник нижней камеры: номер, файл, URL или 'off'")
+    ap.add_argument("--model", help="другая модель (.pt / .onnx / папка _ncnn_model)")
+    ap.add_argument("--dry-run", action="store_true", help="не отправлять команды на ESP32")
+    ap.add_argument("--no-view", action="store_true", help="без окна отладки")
+    ap.add_argument("--benchmark", type=int, default=0, help="обработать N кадров и показать FPS")
+    ap.add_argument("--udp-host", help="адрес ESP32 для UDP (127.0.0.1 — виртуальный ESP32 на этом ПК)")
+    ap.add_argument("--seconds", type=float, default=0, help="завершить работу через N секунд")
+    ap.add_argument("--record", help="записать окно отладки в видеофайл, например runs/demo.mp4")
+    args = ap.parse_args()
+
+    log = setup_logging("vision")
+    cfg = load_config()
+    mode = args.mode or cfg.get("mode", "shore")
+    mcfg = cfg[mode]
+    log.info("=== CaspianGuard AI, режим %s ===", mode.upper())
+
+    # ---------------- камеры и детекторы
+    overrides = {"front": args.front, "under": args.under}
+    sources, detectors = {}, {}
+    dcfg = cfg["detector"]
+    for name, cc in cfg["cameras"].items():
+        src = overrides.get(name) or cc.get("source")
+        if isinstance(src, dict):
+            src = src.get(mode)
+        if not cc.get("enabled", True) or src is None or str(src).lower() in ("", "off", "none"):
+            log.info("Камера %s выключена", name)
+            continue
+        sources[name] = FrameSource(name, parse_source(src), cc.get("width", 640), cc.get("height", 480),
+                                    cc.get("fps", 30), loop=bool(dcfg.get("loop_video", True)) and not args.benchmark)
+        detectors[name] = Detector(name, args.model or mcfg["model"], mcfg["device"], float(cc["conf"]),
+                                   int(dcfg["imgsz"]), dcfg.get("tracker", "bytetrack.yaml"), dcfg.get("class_conf"))
+    if not sources:
+        log.error("Ни одной камеры не включено — проверь раздел cameras в config.yaml")
+        return 1
+
+    decision = DecisionMaker(cfg["decision"], cfg["cameras"]["front"].get("hfov_deg", 70))
+    link_kind = "dry" if args.dry_run else mcfg["link"]
+    if args.udp_host:
+        cfg["motor_link"]["udp_host"] = args.udp_host
+    link = make_link(link_kind, cfg["motor_link"])
+    gcfg = cfg["gps"]
+    gps = FakeGps(gcfg["fake_start"], gcfg.get("fake_max_speed_mps", 0.6)) if mcfg["gps"] == "fake" \
+        else SerialGps(gcfg["serial_port"], int(gcfg["baud"]))
+    ecfg = cfg["events"]
+    store = EventStore(ecfg["db_path"], ecfg["crops_dir"], ecfg["boat_id"], ecfg["table"], ecfg["bucket"],
+                       float(ecfg["upload_interval_s"]))
+    registry = TrackRegistry(float(ecfg["min_conf"]), int(ecfg["min_frames"]))
+    view = None
+    if mcfg.get("view", True) and not args.no_view and not args.benchmark:
+        from vision.debug_view import DebugView
+        view = DebugView(int(cfg["debug_view"].get("max_width", 1600)),
+                         args.record or cfg["debug_view"].get("record", ""))
+
+    for s in sources.values():
+        s.start()
+    gps.start()
+    store.start()
+
+    alarm_class = cfg["decision"]["alarm_class"]
+    last_fid = {n: 0 for n in sources}
+    frames = {n: None for n in sources}
+    dets = {n: [] for n in sources}
+    fps = {n: 0.0 for n in sources}
+    last_t = {n: 0.0 for n in sources}
+    infer_ms = {n: [] for n in sources}
+    loop_times = []
+    processed = 0
+    estop = False
+    last_state = None
+    cmd = Command(state="IDLE")
+    t_last_frame = time.time()
+    t_start = time.time()
+    info_cache = {"t": 0.0, "pending": 0, "events": 0}
+
+    def info() -> dict:
+        """Данные для панели окна отладки (счётчики из базы обновляем раз в секунду)."""
+        if time.time() - info_cache["t"] > 1:
+            info_cache.update(t=time.time(), pending=store.pending_count(), events=store.total_count())
+        counts = " ".join(f"{k}:{v}" for k, v in registry.counts.items())
+        return {"mode": mode, "link": link.name, "link_ok": link.link_ok, "gps": gps.get(), "fps": fps,
+                "events": info_cache["events"], "pending": info_cache["pending"], "counts": counts}
+    log.info("Работаю. %s", "Окно: ПРОБЕЛ = аварийный стоп, Q = выход." if view else "Ctrl+C = выход.")
+
+    try:
+        while True:
+            now = time.time()
+            if args.seconds and now - t_start > args.seconds:
+                break
+            got_new = False
+            for name, src in sources.items():
+                frame, fid, _ = src.read()
+                if frame is None or fid == last_fid[name]:
+                    continue
+                last_fid[name] = fid
+                got_new = True
+                t0 = time.perf_counter()
+                dets[name] = detectors[name](frame)
+                infer_ms[name].append((time.perf_counter() - t0) * 1000)
+                frames[name] = frame
+                if last_t[name]:
+                    fps[name] = 0.9 * fps[name] + 0.1 / max(1e-3, now - last_t[name])
+                last_t[name] = now
+                processed += 1
+                # новые объекты -> события
+                for t in registry.update(dets[name], frame, now):
+                    g = gps.get()
+                    alarm = t.name == alarm_class
+                    ev = Event("alarm" if alarm else "trash", t.name, t.best_conf, t.camera, t.track_id,
+                               g.lat if g.fix else None, g.lon if g.fix else None, g.source, now_iso(),
+                               priority=10 if alarm else 0)
+                    store.add(ev, t.best_crop)
+                    (log.warning if alarm else log.info)("СОБЫТИЕ: %s %.2f камера %s #%s  GPS %s",
+                                                         t.name, t.best_conf, t.camera, t.track_id,
+                                                         f"{g.lat:.5f},{g.lon:.5f}" if g.fix else "нет")
+
+            if not got_new:
+                if now - t_last_frame > 1.0 and cmd.state != "NOFRAME":
+                    log.warning("Нет кадров с камер > 1 с — стоп моторов")
+                    cmd = Command(state="NOFRAME", reason="no camera frames")
+                    link.stop()
+                link.poll()
+                if view:
+                    if view.show(view.compose(frames, dets, cmd, info(), decision.target_id)) == "quit":
+                        break
+                time.sleep(0.003)
+                if args.benchmark and all(s.ended or not s.is_alive() for s in sources.values()):
+                    break
+                continue
+            t_last_frame = now
+
+            # ---------------- решение и команда
+            fw = fh = None
+            if "front" in frames and frames["front"] is not None:
+                fh, fw = frames["front"].shape[:2]
+            cmd = decision.update(dets.get("front", []), dets.get("under", []), fw, fh, now)
+            if estop:
+                cmd = Command(0, 0, False, cmd.alarm, "STOP", "emergency stop (SPACE)")
+            link.send(cmd)
+            link.poll()
+            gps.update_motion(cmd.left, cmd.right)
+            if cmd.state != last_state:
+                (log.warning if cmd.state == "ALARM" else log.info)(
+                    "Состояние: %s (%s) -> L%+d R%+d, сборщик %s", cmd.state, cmd.reason, cmd.left, cmd.right,
+                    "ВКЛ" if cmd.collector else "выкл")
+                last_state = cmd.state
+
+            if view:
+                key = view.show(view.compose(frames, dets, cmd, info(), decision.target_id))
+                if key == "quit":
+                    break
+                if key == "stop":
+                    estop = not estop
+                    log.warning("АВАРИЙНЫЙ СТОП %s", "ВКЛЮЧЁН" if estop else "снят")
+                    if estop:
+                        link.stop()
+
+            loop_times.append(time.time() - now)
+            if args.benchmark and processed >= args.benchmark:
+                break
+    except KeyboardInterrupt:
+        log.info("Остановка по Ctrl+C")
+    finally:
+        log.info("Останавливаю моторы и закрываю программу...")
+        link.close()
+        for s in sources.values():
+            s.stop()
+        gps.stop()
+        store.close()
+        if view:
+            view.close()
+
+    if args.benchmark:
+        dt = time.time() - t_start
+        log.info("=" * 60)
+        log.info("ЗАМЕР FPS: обработано %d кадров за %.1f с", processed, dt)
+        for n in sources:
+            ms = infer_ms[n][5:] or infer_ms[n]  # первые кадры — прогрев, не считаем
+            if ms:
+                log.info("  камера %-6s: детекция+трекинг %.1f мс/кадр (медиана) -> до %.1f FPS",
+                         n, statistics.median(ms), 1000 / statistics.median(ms))
+        log.info("  всего кадров в секунду (обе камеры): %.1f", processed / dt)
+        log.info("=" * 60)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
