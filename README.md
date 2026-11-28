@@ -141,7 +141,7 @@ caspianguard/
 
 ```powershell
 .venv\Scripts\python.exe training\train.py --quick    # проверка за ~4 минуты (1 эпоха на 5% данных)
-.venv\Scripts\python.exe training\train.py            # полное обучение (на RTX 5070 ~5 мин/эпоха, 80 эпох ≈ 7 ч)
+.venv\Scripts\python.exe training\train.py            # полное обучение (на RTX 5070 ~2,6 мин/эпоха, 80 эпох ≈ 3,5 ч)
 .venv\Scripts\python.exe training\train.py --resume   # продолжить, если обучение прервалось
 ```
 
@@ -334,6 +334,15 @@ journalctl -u caspianguard -f        # смотреть журнал
 .venv/bin/python -m vision.main --mode onboard --benchmark 300 --dry-run
 ```
 Программа покажет, сколько миллисекунд занимает детекция с трекингом на кадр (медиана) по каждой камере, и общий FPS.
+Главная цифра — **мс/кадр**. Общий FPS не может быть выше частоты самой камеры или видеофайла (обычно 15–30).
+
+**Замеры (модель YOLO26n, вход 640):**
+
+| Где | Детекция + трекинг | Максимум FPS |
+|---|---:|---:|
+| ПК, RTX 5070, модель `.pt` | ~10 мс на камеру | ~100 (на каждую из 2 камер ~50) |
+| ПК, процессор, модель NCNN | ~31 мс | ~32 |
+| Raspberry Pi 5, NCNN | *замерить на лодке* (ожидается 100–150 мс → 7–10 FPS на одну камеру) | |
 
 Как ускорить работу на Pi:
 - Уменьши вход модели: экспорт `training\export.py --imgsz 480` и `detector: imgsz: 480` в config.yaml (быстрее примерно в 1,7 раза).
