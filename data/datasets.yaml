@@ -1,4 +1,4 @@
-# =====================================================================
+﻿# =====================================================================
 #  Датасеты с Roboflow Universe и маппинг их классов в наши 6 классов.
 #  Наши классы (см. config.yaml): bottle, plastic_bag, can, net_rope, other_trash, person_in_water
 #
@@ -26,8 +26,8 @@ datasets:
       polystyrene: other_trash
       masks: other_trash
 
-  - id: abdelaadimkhriss/ocean-plastics-waste-detection-float-plastics   # ~5k фото
-    version: 13
+  - id: abdelaadimkhriss/ocean-plastics-waste-detection-float-plastics   # ~1.9k фото (в v13 классы по материалу — не подходит)
+    version: 8
     domain: surface
     map:
       Plastic Bottles: bottle
