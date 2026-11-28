@@ -62,7 +62,7 @@ data:
 # Авторазметка (tools/autolabel.py)
 # ---------------------------------------------------------------------
 autolabel:
-  backend: auto              # auto | yoloworld | gemini   (auto = YOLO-World, при ошибке — Gemini)
+  backend: auto              # auto | trained | yoloworld | gemini  (auto = наша модель, если есть -> YOLO-World -> Gemini)
   gemini_when_empty: false   # true: если YOLO-World ничего не нашёл, спросить ещё и Gemini
   yoloworld_model: yolov8l-worldv2.pt   # s/m/l/x — чем больше, тем точнее и медленнее
   conf: 0.05                 # порог уверенности YOLO-World (ниже = больше рамок; лишние легко удалить в review.py)

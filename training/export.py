@@ -23,13 +23,13 @@ from common.log import setup_logging  # noqa: E402
 log = setup_logging("export")
 
 
-def run(model_path: Path | str | None = None) -> dict[str, str]:
+def run(model_path: Path | str | None = None, imgsz: int | None = None) -> dict[str, str]:
     from ultralytics import YOLO
 
     cfg = load_config()
     t = cfg["training"]
     model_path = Path(model_path or resolve(t.get("models_dir", "models")) / "caspianguard.pt")
-    imgsz = int(t["imgsz"])
+    imgsz = int(imgsz or t["imgsz"])
     val_dir = resolve(cfg["data"]["merged_dir"]) / "images" / "val"
     sample = next((p for p in sorted(val_dir.iterdir()) if p.suffix.lower() in IMAGE_EXTS), None) \
         if val_dir.is_dir() else None
@@ -53,8 +53,9 @@ def run(model_path: Path | str | None = None) -> dict[str, str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Экспорт модели")
     ap.add_argument("--model", help="путь к .pt (по умолчанию models/caspianguard.pt)")
+    ap.add_argument("--imgsz", type=int, help="размер входа (по умолчанию как при обучении; для Pi можно 480)")
     args = ap.parse_args()
-    run(args.model)
+    run(args.model, args.imgsz)
     return 0
 
 

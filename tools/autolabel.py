@@ -87,6 +87,32 @@ class YoloWorldLabeler:
         return boxes
 
 
+# ----------------------------------------------------------------------------- наша модель
+class TrainedLabeler:
+    """Наша обученная модель (этап 2). На фото с воды она точнее YOLO-World — классы те же."""
+    name = "trained"
+
+    def __init__(self, acfg: dict, classes: list[str]):
+        import torch
+        from ultralytics import YOLO
+
+        path = resolve(acfg.get("trained_model", "models/caspianguard.pt"))
+        if not path.exists():
+            raise FileNotFoundError(f"нет обученной модели {path} (сначала этап 2: training\\train.py)")
+        self.model = YOLO(str(path))
+        if list(self.model.names.values()) != classes:
+            raise ValueError("классы модели не совпадают с config.yaml — переобучи модель")
+        self.device = 0 if torch.cuda.is_available() else "cpu"
+        self.conf = float(acfg.get("trained_conf", 0.25))
+        self.imgsz = int(acfg.get("imgsz", 960))
+        log.info("Разметка нашей моделью %s (порог %.2f)", path.name, self.conf)
+
+    def label(self, img) -> list[Box]:
+        h, w = img.shape[:2]
+        r = self.model.predict(img, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False)[0]
+        return [Box.from_xyxy(int(k), *xyxy, w, h) for xyxy, k in zip(r.boxes.xyxy.tolist(), r.boxes.cls.tolist())]
+
+
 # ----------------------------------------------------------------------------- Gemini
 class GeminiLabeler:
     name = "gemini"
@@ -143,7 +169,7 @@ class GeminiLabeler:
 
 
 def make_labeler(kind: str, acfg: dict, classes: list[str]):
-    return YoloWorldLabeler(acfg, classes) if kind == "yoloworld" else GeminiLabeler(acfg, classes)
+    return {"trained": TrainedLabeler, "yoloworld": YoloWorldLabeler, "gemini": GeminiLabeler}[kind](acfg, classes)
 
 
 def main() -> int:
@@ -152,7 +178,8 @@ def main() -> int:
 
     ap = argparse.ArgumentParser(description="Авторазметка фото")
     ap.add_argument("--input", default=dcfg["my_photos_dir"], help="папка с фото (ищет и в подпапках)")
-    ap.add_argument("--backend", default=acfg.get("backend", "auto"), choices=["auto", "yoloworld", "gemini"])
+    ap.add_argument("--backend", default=acfg.get("backend", "auto"),
+                    choices=["auto", "trained", "yoloworld", "gemini"])
     ap.add_argument("--conf", type=float, help="порог уверенности YOLO-World")
     ap.add_argument("--output", default=dcfg["autolabeled_dir"], help="куда сохранить результат")
     ap.add_argument("--limit", type=int, help="разметить только первые N фото (для пробы)")
@@ -172,14 +199,19 @@ def main() -> int:
         images = images[: args.limit]
 
     # --- выбор способа
+    # auto: наша модель -> YOLO-World -> Gemini (первый, который запустится)
     primary, fallback = None, None
-    if args.backend in ("auto", "yoloworld"):
+    order = ["trained", "yoloworld"] if args.backend == "auto" else [args.backend]
+    for kind in order:
+        if kind == "gemini":
+            break
         try:
-            primary = make_labeler("yoloworld", acfg, classes)
+            primary = make_labeler(kind, acfg, classes)
+            break
         except Exception as e:
-            if args.backend == "yoloworld":
+            if args.backend != "auto":
                 raise
-            log.warning("YOLO-World не запустился (%s) — переключаюсь на Gemini", e)
+            log.warning("%s не запустился (%s) — пробую следующий способ", kind, e)
     if primary is None:
         primary = make_labeler("gemini", acfg, classes)
     elif acfg.get("gemini_when_empty") and env("GEMINI_API_KEY", required=False):

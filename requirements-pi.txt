@@ -1,0 +1,13 @@
+# Зависимости для Raspberry Pi 5 (Raspberry Pi OS 64-bit).
+# Окружение создавать С ДОСТУПОМ к системным пакетам (там picamera2 из apt):
+#   python3 -m venv --system-site-packages .venv
+#   .venv/bin/pip install -r requirements-pi.txt
+# PyTorch для процессора Pi поставится сам (как зависимость ultralytics).
+
+ultralytics>=8.4.220,<8.5
+ncnn>=1.0.20250503          # быстрый запуск модели на процессоре ARM
+lap>=0.5.12                 # трекер ByteTrack
+python-dotenv>=1.2
+pyyaml>=6.0
+requests>=2.32
+pyserial>=3.5
