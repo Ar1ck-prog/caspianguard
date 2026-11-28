@@ -71,7 +71,8 @@ def main() -> int:
             log.error("Нечего продолжать: нет %s", last)
             return 1
         log.info("Продолжаю обучение с %s", last)
-        YOLO(str(last)).train(resume=True)
+        # workers можно поменять при продолжении: меньше процессов = меньше оперативной памяти
+        YOLO(str(last)).train(resume=True, workers=int(t["workers"]))
     else:
         data_yaml = prepare_data_yaml(cfg)
         base = models_dir / t["base_model"]

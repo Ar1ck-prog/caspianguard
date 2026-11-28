@@ -23,8 +23,8 @@
 <script type="module">
   import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
 
-  const SUPABASE_URL = "https://ВАШ-ПРОЕКТ.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_...";          // ПУБЛИЧНЫЙ ключ
+  const SUPABASE_URL = "https://tefhozczhcdtorjprrtj.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_KJEB5k3P2w7tOW2e_nVNAg_2kdQWXij";  // ПУБЛИЧНЫЙ ключ (только чтение)
   const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
   const map = L.map("map").setView([43.646, 51.158], 14);   // Актау
@@ -73,8 +73,8 @@
 ## 2. То же через обычный HTTP-запрос (без библиотек)
 
 ```
-GET https://ВАШ-ПРОЕКТ.supabase.co/rest/v1/detections_map?select=*&detected_at=gte.2026-11-01&order=detected_at.desc
-apikey: sb_publishable_...
+GET https://tefhozczhcdtorjprrtj.supabase.co/rest/v1/detections_map?select=*&detected_at=gte.2026-11-01&order=detected_at.desc
+apikey: sb_publishable_KJEB5k3P2w7tOW2e_nVNAg_2kdQWXij
 ```
 
 Только тревоги:
@@ -119,8 +119,8 @@ limit 20;
 С публичным ключом **запись должна не проходить**:
 
 ```
-POST https://ВАШ-ПРОЕКТ.supabase.co/rest/v1/detections
-apikey: sb_publishable_...
+POST https://tefhozczhcdtorjprrtj.supabase.co/rest/v1/detections
+apikey: sb_publishable_KJEB5k3P2w7tOW2e_nVNAg_2kdQWXij
 Content-Type: application/json
 
 {"id":"00000000-0000-0000-0000-000000000000","boat_id":"x","event_type":"trash","class":"can","confidence":0.5,"camera":"front","detected_at":"2026-11-29T00:00:00Z"}
