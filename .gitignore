@@ -10,6 +10,10 @@ data/raw/
 data/merged/
 data/my_photos/
 data/autolabeled/
+data/reviewed/
+data/rejected/
+logs/
+models/
 runs/
 training/reports/
 vision/events.sqlite*
