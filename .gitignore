@@ -1,0 +1,24 @@
+# Окружение и секреты
+.venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Данные и результаты (большие файлы, в git не храним)
+data/raw/
+data/merged/
+data/my_photos/
+data/autolabeled/
+runs/
+training/reports/
+vision/events.sqlite*
+*.pt
+*.onnx
+*_ncnn_model/
+
+# Системное
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

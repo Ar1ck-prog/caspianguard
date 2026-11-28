@@ -1,0 +1,15 @@
+# Зависимости для ПК (Windows, RTX 5070).
+#
+# ВАЖНО: PyTorch ставится ОТДЕЛЬНО и ПЕРВЫМ, с поддержкой CUDA 12.8 (нужно для RTX 50xx / Blackwell):
+#   .venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# Потом:
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+#
+# Проверено: Python 3.12.10, torch 2.11.0+cu128, torchvision 0.26.0+cu128.
+
+ultralytics>=8.4.220,<8.5   # YOLO: обучение, детекция, трекинг ByteTrack, экспорт (тянет opencv, numpy)
+python-dotenv>=1.2          # чтение секретов из .env
+pyyaml>=6.0                 # чтение config.yaml
+requests>=2.32              # Roboflow / Gemini / Supabase через обычные HTTP-запросы
+pyserial>=3.5               # USB Serial (ESP32) и GPS NEO-6M
+pytest>=8                   # автотесты
