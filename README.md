@@ -9,7 +9,7 @@ CaspianGuard — лодка-катамаран (60–70 см, корпус из 
 и фото попадает в облачную базу, а сайт показывает её на карте.
 
 ```
- камеры ──> YOLO26n + ByteTrack ──> модуль решений ──> ESP32 ──> моторы, конвейер, тревога
+ камеры ──> YOLO26n + ByteTrack ──> модуль решений ──Wi-Fi──> REV Control Hub ──> моторы REV HD Hex, тревога
                     │                                   (Wi-Fi или USB)
                     └──> события + GPS + фото ──> SQLite (без интернета) ──> Supabase ──> сайт с картой
 ```
@@ -20,7 +20,7 @@ CaspianGuard — лодка-катамаран (60–70 см, корпус из 
 3. [Данные и свои фото](#3-данные-как-собрать-свои-фото-и-разметить)
 4. [Обучение модели](#4-обучение-модели)
 5. [Запуск в режиме shore (ПК на берегу)](#5-запуск-в-режиме-shore-пк-на-берегу)
-6. [Прошивка ESP32](#6-прошивка-esp32)
+6. [Моторы: REV Control Hub](#6-моторы-rev-control-hub)
 7. [Supabase (облако и сайт)](#7-supabase-облако-и-сайт)
 8. [Перенос на Raspberry Pi 5](#8-перенос-на-raspberry-pi-5-режим-onboard)
 9. [Как замерить FPS](#9-как-замерить-fps)
@@ -38,10 +38,10 @@ caspianguard/
 ├── requirements.txt      ← библиотеки для ПК       requirements-pi.txt ← для Raspberry Pi
 ├── setup/check_gpu.py    ← проверка видеокарты
 ├── data/                 ← скачивание и объединение датасетов (datasets.yaml — список и маппинг классов)
-├── tools/                ← autolabel.py (авторазметка), review.py (проверка), fake_esp32.py (виртуальный ESP32)
+├── tools/                ← autolabel.py (авторазметка), review.py (проверка), fake_esp32.py (виртуальный контроллер), motor_test.py (проверка моторов)
 ├── training/             ← train.py, evaluate.py (отчёт), export.py (ONNX/NCNN), underwater_aug.py
 ├── vision/               ← программа лодки: python -m vision.main
-├── firmware/             ← прошивка ESP32 + схема подключения (firmware/README.md)
+├── firmware/             ← control_hub/ (программа для REV Control Hub) + запасная прошивка ESP32
 ├── supabase/             ← SQL-миграция и пример для сайта
 ├── models/               ← готовые модели (caspianguard.pt / .onnx / _ncnn_model)
 └── tests/                ← автотесты:  .venv\Scripts\python.exe -m pytest tests
@@ -177,8 +177,8 @@ caspianguard/
 
 ## 5. Запуск в режиме shore (ПК на берегу)
 
-**Как работает режим:** программа на ПК обрабатывает видео на видеокарте и по Wi-Fi отправляет команды на ESP32.
-ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не нужен.
+**Как работает режим:** программа на ПК обрабатывает видео на видеокарте и по Wi-Fi отправляет команды на REV Control Hub.
+Control Hub сам раздаёт Wi-Fi (адрес хаба `192.168.43.1`), роутер не нужен.
 
 > ⚠️ **Откуда берётся видео.** USB-камеры должны быть подключены к ПК, поэтому так удобно испытывать лодку на столе или в бассейне,
 > или работать с видеофайлом. Чтобы лодка в море передавала видео на берег, нужна камера с передачей по Wi-Fi
@@ -186,8 +186,8 @@ ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не �
 > Для настоящего плавания удобнее режим **onboard** (раздел 8).
 
 **Шаги:**
-1. Прошей ESP32 (раздел 6) и включи лодку.
-2. На ПК подключись к Wi-Fi **CaspianGuard** (пароль задан в прошивке, по умолчанию `caspian2026`).
+1. Загрузи программу на Control Hub (раздел 6), включи лодку, на Driver Station запусти **CaspianGuard** (INIT → START).
+2. На ПК подключись к Wi-Fi Control Hub (имя сети = имя робота, пароль по умолчанию `password`).
 3. В `config.yaml`: `mode: shore`. В разделе `cameras` укажи номера камер (`0`, `1`…) или путь к видеофайлу.
 4. Запусти:
    ```powershell
@@ -198,7 +198,7 @@ ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не �
 Внизу показаны:
 - **состояние** лодки: `PATROL` (зигзаг), `APPROACH` (плывёт к мусору), `COLLECT` (собирает), `LOST` (цель пропала), `ALARM` (человек в воде!);
 - мощность моторов **L/R**, сборщик, тревога;
-- связь с ESP32 (`link Udp: OK`), GPS, счётчик событий.
+- связь с контроллером моторов (`link Udp: OK`), GPS, счётчик событий.
 
 | Клавиша | Действие |
 |---|---|
@@ -206,9 +206,9 @@ ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не �
 | **S** | снимок экрана в `runs/` |
 | **Q** | выход (моторы останавливаются) |
 
-**Проверка без лодки и без камер** (на видеофайлах и с виртуальным ESP32):
+**Проверка без лодки и без камер** (на видеофайлах и с виртуальным контроллером):
 ```powershell
-# окно PowerShell №1 — виртуальный ESP32
+# окно PowerShell №1 — виртуальный контроллер (отвечает так же, как Control Hub)
 .venv\Scripts\python.exe tools\fake_esp32.py
 # окно PowerShell №2 — программа зрения
 .venv\Scripts\python.exe -m vision.main --front видео_сверху.mp4 --under видео_снизу.mp4 --udp-host 127.0.0.1
@@ -230,13 +230,19 @@ ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не �
 
 ---
 
-## 6. Прошивка ESP32
+## 6. Моторы: REV Control Hub
 
-Всё подробно описано в **[firmware/README.md](firmware/README.md)**: протокол команд, схемы подключения для разных контроллеров моторов,
-**список того, что может сжечь плату**, пошаговая прошивка через Arduino IDE 2.
+Моторы **REV HD Hex** управляются **REV Control Hub** через программу `firmware/control_hub/CaspianGuardBoat.java`.
+Пошаговая инструкция: **[firmware/control_hub/README.md](firmware/control_hub/README.md)** — конфигурация моторов `left`/`right`,
+загрузка через OnBot Java (браузер, http://192.168.43.1:8080), первый запуск, ручное управление с геймпада (зажать LB),
+цвета светодиода.
 
-Коротко: Arduino IDE 2 → пакет плат **esp32** от Espressif → плата **ESP32 Dev Module** → открыть
-`firmware/caspianguard_esp32/caspianguard_esp32.ino` → выбрать тип контроллера в начале файла → **Upload**.
+Проверка моторов без камеры (лодка на подставке!):
+```powershell
+.venv\Scripts\python.exe tools\motor_test.py
+```
+
+Запасной вариант на ESP32 + драйвер моторов: [firmware/README.md](firmware/README.md).
 
 Протокол: `M,L60,R40` (моторы), `C,1` (сборщик), `A,1` (тревога), `S` (стоп). Если команд нет 1 секунду, моторы останавливаются.
 
@@ -263,7 +269,7 @@ ESP32 сама создаёт сеть Wi-Fi `CaspianGuard`, роутер не �
 
 ## 8. Перенос на Raspberry Pi 5 (режим onboard)
 
-В этом режиме всё работает прямо на лодке: Pi 5 обрабатывает видео, ESP32 подключена к Pi USB-кабелем, а GPS NEO-6M подключён к Pi.
+В этом режиме всё работает прямо на лодке: Pi 5 обрабатывает видео и по Wi-Fi управляет Control Hub, а GPS NEO-6M подключён к Pi.
 
 ### 8.1. Система
 1. На ПК скачай **Raspberry Pi Imager** (https://www.raspberrypi.com/software/).
@@ -304,7 +310,8 @@ python3 -m venv --system-site-packages .venv          # --system-site-packages �
 Через USB-переходник порт будет `/dev/ttyUSB1` или похожий.
 
 ### 8.5. Запуск
-1. ESP32 подключи к Pi USB-кабелем. В config.yaml: `mode: onboard` (`serial_port: auto` сам найдёт ESP32).
+1. Подключи Pi к Wi-Fi Control Hub (`sudo nmcli dev wifi connect <имя сети> password <пароль>`). В config.yaml: `mode: onboard`.
+   Интернет для Supabase в это время — через телефон по USB (режим модема); без интернета события ждут в очереди.
 2. Запусти:
    ```bash
    .venv/bin/python -m vision.main --mode onboard
@@ -370,7 +377,7 @@ journalctl -u caspianguard -f        # смотреть журнал
 | `cuda: False` | PyTorch поставлен без CUDA. Переустанови по разделу 2, шаг 3 (`--index-url .../cu128`) |
 | `CUDA out of memory` при обучении | `batch: 16` в config.yaml |
 | Камера `no signal` | Проверь номер камеры (0, 1, 2…). Закрой другие программы, которые её используют (Zoom, OBS) |
-| `link Udp: NO REPLY` | ПК не подключён к Wi-Fi `CaspianGuard`, ESP32 выключена, или блокирует брандмауэр Windows (разреши Python в частных сетях) |
+| `link Udp: NO REPLY` | ПК не подключён к Wi-Fi Control Hub, программа CaspianGuard не запущена (INIT → START на Driver Station), или блокирует брандмауэр Windows (разреши Python в частных сетях) |
 | Моторы дёргаются и останавливаются | Срабатывает failsafe: команды не доходят. Проверь Wi-Fi и FPS (нужно больше 2) |
 | Мотор крутится не в ту сторону | В прошивке `INVERT_LEFT` / `INVERT_RIGHT = true` |
 | Лодка поворачивает не туда | Поменяй местами провода моторов (или `INVERT`), проверь `turn_gain` |

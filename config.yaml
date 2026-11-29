@@ -11,7 +11,7 @@ project:
 # ---------------------------------------------------------------------
 # РЕЖИМ РАБОТЫ "мозга":
 #   shore   — на ПК на берегу: видеокарта, команды на ESP32 по Wi-Fi (UDP), GPS фейковый
-#   onboard — на Raspberry Pi 5 на лодке: модель NCNN, ESP32 по USB-кабелю, настоящий GPS
+#   onboard — на Raspberry Pi 5 на лодке: модель NCNN, Pi подключён к Wi-Fi Control Hub, настоящий GPS
 # ---------------------------------------------------------------------
 mode: shore
 
@@ -24,7 +24,7 @@ shore:
 onboard:
   model: models/caspianguard_ncnn_model
   device: cpu
-  link: serial
+  link: udp                 # Control Hub по Wi-Fi (serial — только если вернёмся к ESP32 по USB)
   gps: serial
   view: false               # на лодке нет монитора (поставь true, если подключил экран)
 
@@ -168,12 +168,15 @@ decision:
     turn: 30
 
 motor_link:
-  udp_host: 192.168.4.1     # адрес ESP32 в её собственной сети Wi-Fi
+  # Моторы REV HD Hex управляются REV Control Hub (программа firmware/control_hub/CaspianGuardBoat.java).
+  # Control Hub раздаёт свой Wi-Fi; его адрес в этой сети всегда 192.168.43.1.
+  # Запасной вариант на ESP32 (firmware/caspianguard_esp32): udp_host 192.168.4.1.
+  udp_host: 192.168.43.1
   udp_port: 4210
-  serial_port: auto         # auto = найти ESP32 самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
+  serial_port: auto         # только для ESP32 по USB: auto = найти самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
   serial_baud: 115200
-  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe ESP32 = 1 с)
-  status_timeout_s: 2       # нет ответа от ESP32 дольше — "связи нет" в окне
+  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe контроллера = 1 с)
+  status_timeout_s: 2       # нет ответа от контроллера дольше — "связи нет" в окне
 
 gps:
   serial_port: /dev/ttyAMA0 # NEO-6M на пинах Pi (UART). Через USB-переходник: /dev/ttyUSB1

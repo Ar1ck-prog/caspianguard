@@ -35,7 +35,7 @@ class MotorLink(ABC):
 
     @property
     def link_ok(self) -> bool:
-        """ESP32 отвечала статусом недавно?"""
+        """Контроллер (Control Hub или ESP32) отвечал статусом недавно?"""
         return time.time() - self.last_rx < self.status_timeout_s
 
     def send(self, cmd: Command, force: bool = False) -> bool:
@@ -73,7 +73,7 @@ class MotorLink(ABC):
             msg = parse_line(line)
             if msg and msg["type"] == "ST":
                 if self.last_status and msg["failsafe"] and not self.last_status.get("failsafe"):
-                    log.warning("ESP32 сообщает: FAILSAFE (команды не доходили > 1 с)")
+                    log.warning("Контроллер моторов сообщает: FAILSAFE (команды не доходили > 1 с)")
                 self.last_status = msg
                 self.last_rx = time.time()
             elif line.strip():
