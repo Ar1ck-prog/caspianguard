@@ -170,10 +170,18 @@ def main() -> int:
             else:
                 per_split_bg[split].append((img, name))
         # фото без объектов (фон) — оставляем немного, чтобы модель училась не видеть мусор там, где его нет
+        # background_images: N в datasets.yaml — взять ровно N фото фона (для датасетов-"отрицательных
+        # примеров": буи, лодки, волны — модель учится НЕ считать их мусором)
         n_bg = 0
+        bg_total = sum(len(b) for b in per_split_bg.values())
+        bg_fixed = ds.get("background_images")
         for split, bgs in per_split_bg.items():
             rng.shuffle(bgs)
-            for img, name in bgs[: int(per_split_n[split] * bg_frac)]:
+            if bg_fixed is not None:
+                limit = round(int(bg_fixed) * len(bgs) / max(1, bg_total))
+            else:
+                limit = int(per_split_n[split] * bg_frac)
+            for img, name in bgs[:limit]:
                 emit(img, [], split, name)
                 n_bg += 1
 

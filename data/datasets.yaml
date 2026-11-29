@@ -72,6 +72,68 @@ datasets:
       Mask: other_trash
       Corksheet: other_trash
 
+  # ---- Добавлено 2026-11-29: снято С ЛОДКИ / с низкой точки над водой — как у нашей верхней камеры ----
+
+  - id: school-u6du1/flow-9dt9s                             # FloW (ICCV 2021): 2000 фото с беспилотной лодки, бутылки
+    version: 5
+    domain: surface
+    map:
+      bottle: bottle
+      "1": null
+
+  - id: rf100-vl/floating-waste-8deje-lrbq                  # ~3k фото, 758 банок на воде
+    version: 2
+    domain: surface
+    map:
+      bottle: bottle
+      can: can
+      plastic: other_trash       # тут "plastic" — разный твёрдый пластик, не только пакеты
+      carton: other_trash
+      paper: other_trash
+
+  - id: objectdetection-jdedj/-9uy6g                        # "水面漂浮物" — плавающие предметы на воде, низкий ракурс
+    version: 3
+    domain: surface
+    max_images: 2500
+    map:
+      bottle: bottle
+      plastic-bag: plastic_bag
+      plastic-garbage: other_trash
+      plastic: other_trash
+      milk-box: other_trash
+      ball: null
+      grass: null                # трава, листья, ветки — природа, модель учится их НЕ собирать
+      leaf: null
+      branch: null
+      boat: null
+
+  - id: trisha-lingat-m9vjl/river-trash-final-k9997         # ~1.75k фото, 352 банки
+    version: 2
+    domain: surface
+    enabled: false               # проверено глазами: в основном мусор на бетоне/земле, а не на воде — не наши условия
+    map:
+      metal-can: can
+      plastic-bottle: bottle
+      plastic-bag: plastic_bag
+      plastic-container: other_trash
+      styrofoam: other_trash
+      cardboard: other_trash
+      cup: other_trash
+      clustered-trash: other_trash
+      oil-spil: null             # пятно нефти — не предмет, сборщик его не возьмёт
+      branch: null
+
+  - id: wsod-ae35t/wsodd-44pw3                              # WSODD: снято с лодки (море, озёра, порты). Мусора НЕТ —
+    version: 2                                              # это "отрицательные примеры": буи, лодки, волнорезы
+    domain: surface
+    max_images: 1500
+    background_images: 1500      # взять все 1500 как фон (без рамок)
+    map:
+      ball: null
+      Buoy: null
+      breakwater: null
+      Boat: null
+
   # ---------------- Мусор под водой (нижняя камера-эндоскоп) ----------------
 
   - id: yolo-9zujl/trashcan-u76xt                           # TrashCan 1.0 (Univ. of Minnesota), ~7.3k фото

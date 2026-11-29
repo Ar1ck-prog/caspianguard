@@ -4,6 +4,8 @@
     .venv\\Scripts\\python.exe training\\train.py               # полное обучение по config.yaml
     .venv\\Scripts\\python.exe training\\train.py --quick       # проверка: 1 эпоха на 5% данных
     .venv\\Scripts\\python.exe training\\train.py --resume      # продолжить прерванное обучение
+    .venv\\Scripts\\python.exe training\\train.py --base models\\caspianguard.pt --name caspianguard_v2 --epochs 50
+                                                               # дообучить готовую модель на новых данных
 
 После обучения автоматически:
     1) лучшая модель копируется в models/caspianguard.pt
@@ -48,6 +50,8 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="быстрая проверка: 1 эпоха, 5%% данных")
     ap.add_argument("--resume", action="store_true", help="продолжить последнее обучение")
     ap.add_argument("--epochs", type=int, help="переопределить число эпох")
+    ap.add_argument("--base", help="стартовая модель вместо training.base_model (например models\\caspianguard.pt)")
+    ap.add_argument("--name", help="имя папки в runs/ вместо training.run_name")
     ap.add_argument("--no-post", action="store_true", help="не запускать отчёт и экспорт после обучения")
     args = ap.parse_args()
 
@@ -61,7 +65,7 @@ def main() -> int:
         return 1
 
     runs = ROOT / "runs"
-    name = t["run_name"] + ("_quick" if args.quick else "")
+    name = (args.name or t["run_name"]) + ("_quick" if args.quick else "")
     models_dir = resolve(t.get("models_dir", "models"))
     models_dir.mkdir(exist_ok=True)
 
@@ -75,7 +79,13 @@ def main() -> int:
         YOLO(str(last)).train(resume=True, workers=int(t["workers"]))
     else:
         data_yaml = prepare_data_yaml(cfg)
-        base = models_dir / t["base_model"]
+        base = resolve(args.base) if args.base else models_dir / t["base_model"]
+        if args.base:
+            # работаем с копией: models/caspianguard.pt перезапишется в конце обучения
+            start = runs / name / "start.pt"
+            start.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(base, start)
+            base = start
         model = YOLO(str(base))  # если файла нет — Ultralytics сам скачает его в models/
         params = dict(
             data=str(data_yaml),
@@ -100,7 +110,7 @@ def main() -> int:
             verbose=False,
         )
         log.info("Старт обучения: %s, эпох %d, batch %d, imgsz %d",
-                 t["base_model"], params["epochs"], params["batch"], params["imgsz"])
+                 base.name, params["epochs"], params["batch"], params["imgsz"])
         t0 = time.time()
         model.train(**params)
         log.info("Обучение заняло %.1f мин", (time.time() - t0) / 60)
