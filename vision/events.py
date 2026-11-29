@@ -45,6 +45,19 @@ CREATE TABLE IF NOT EXISTS events (
     last_error  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_pending ON events(uploaded, priority DESC, detected_at);
+CREATE TABLE IF NOT EXISTS telemetry (       -- раз в telemetry_interval_s: GPS, температура воды, pH, аккумулятор
+    id           TEXT PRIMARY KEY,
+    recorded_at  TEXT NOT NULL,
+    lat          REAL,
+    lon          REAL,
+    gps_source   TEXT,
+    water_temp_c REAL,
+    ph           REAL,
+    vbat_v       REAL,
+    leak         INTEGER NOT NULL DEFAULT 0,
+    uploaded     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_pending ON telemetry(uploaded, recorded_at);
 """
 
 
@@ -65,10 +78,12 @@ class Event:
 
 class EventStore:
     def __init__(self, db_path: str | Path, crops_dir: str | Path, boat_id: str,
-                 table: str = "detections", bucket: str = "detections", upload_interval_s: float = 15):
+                 table: str = "detections", bucket: str = "detections", upload_interval_s: float = 15,
+                 telemetry_table: str = "telemetry"):
         self.db_path, self.crops_dir = resolve(db_path), resolve(crops_dir)
         self.crops_dir.mkdir(parents=True, exist_ok=True)
         self.boat_id, self.table, self.bucket = boat_id, table, bucket
+        self.telemetry_table = telemetry_table
         self.interval = upload_interval_s
         self._lock = threading.Lock()
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -102,6 +117,17 @@ class EventStore:
         if ev.priority > 0:
             self._wake.set()  # тревогу отправляем сразу
         return ev.id
+
+    def add_telemetry(self, lat: float | None, lon: float | None, gps_source: str, water_temp_c: float | None,
+                      ph: float | None, vbat_v: float | None, leak: bool, recorded_at: str | None = None) -> str:
+        tid = str(uuid.uuid4())
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO telemetry (id, recorded_at, lat, lon, gps_source, water_temp_c, ph, vbat_v, leak)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (tid, recorded_at or now_iso(), lat, lon, gps_source, water_temp_c, ph, vbat_v, int(leak)))
+            self.db.commit()
+        return tid
 
     def pending_count(self) -> int:
         with self._lock:
@@ -166,14 +192,45 @@ class EventStore:
             sent += 1
         return sent
 
+    def upload_telemetry(self, limit: int = 200) -> int:
+        """Отправить до limit строк телеметрии одним запросом. Возвращает число отправленных."""
+        if not (self.url and self.key):
+            return 0
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id, recorded_at, lat, lon, gps_source, water_temp_c, ph, vbat_v, leak FROM telemetry"
+                " WHERE uploaded=0 ORDER BY recorded_at LIMIT ?", (limit,)).fetchall()
+        if not rows:
+            return 0
+        cols = ("id", "recorded_at", "lat", "lon", "gps_source", "water_temp_c", "ph", "vbat_v", "leak")
+        body = [dict(zip(cols, r)) | {"boat_id": self.boat_id, "leak": bool(r[8])} for r in rows]
+        try:
+            r = requests.post(f"{self.url}/rest/v1/{self.telemetry_table}?on_conflict=id", json=body, timeout=20,
+                              headers=self._headers({"Prefer": "resolution=merge-duplicates,return=minimal"}))
+            r.raise_for_status()
+        except (requests.ConnectionError, requests.Timeout):
+            self.online = False
+            return 0
+        except requests.HTTPError as e:
+            log.error("Supabase отклонил телеметрию: %s: %s", e.response.status_code, e.response.text[:200])
+            return 0
+        with self._lock:
+            self.db.executemany("UPDATE telemetry SET uploaded=1 WHERE id=?", [(r[0],) for r in rows])
+            self.db.commit()
+        self.online = True
+        return len(rows)
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 n = self.upload_pending()
+                nt = self.upload_telemetry()
                 if n:
                     log.info("Отправлено в Supabase: %d, в очереди: %d", n, self.pending_count())
-                    if n >= 20:
-                        continue  # очередь большая — сразу следующую порцию
+                if nt:
+                    log.debug("Телеметрия отправлена: %d строк", nt)
+                if n >= 20 or nt >= 200:
+                    continue  # очередь большая — сразу следующую порцию
             except Exception as e:  # поток отправки не должен умирать
                 log.exception("Ошибка отправки: %s", e)
             self._wake.wait(self.interval)

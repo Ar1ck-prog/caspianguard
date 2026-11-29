@@ -1,7 +1,10 @@
-"""Связь с ESP32: класс MotorLink и две реализации — UDP по Wi-Fi и USB Serial (+ "сухой" режим).
+"""Связь с ESP32: класс MotorLink и реализации — USB Serial (основная), UDP (виртуальный ESP32 / Control Hub)
+и "сухой" режим.
 
 Команды отправляются не чаще send_hz раз в секунду. Если программа зависнет и команды перестанут
 приходить, ESP32 сама остановит моторы через 1 секунду (failsafe в прошивке).
+Обратно ESP32 раз в секунду присылает телеметрию T (GPS, протечка, температура, pH, аккумулятор),
+а при беде — LEAK / LOWBAT. Эти флаги "защёлкиваются" (как и в прошивке): сброс — перезагрузка ESP32.
 """
 from __future__ import annotations
 
@@ -20,14 +23,31 @@ ESP32_USB_VIDS = {0x10C4, 0x1A86, 0x0403, 0x303A}
 
 
 class MotorLink(ABC):
-    def __init__(self, send_hz: float = 10, status_timeout_s: float = 2.0):
+    def __init__(self, send_hz: float = 10, status_timeout_s: float = 2.5):
         self.min_interval = 1.0 / send_hz
         self.status_timeout_s = status_timeout_s
         self._last_send = 0.0
-        self.last_status: dict | None = None
+        self.telemetry: dict | None = None   # последнее сообщение T
+        self.telemetry_ts = 0.0
         self.last_rx = 0.0
+        self._leak_ts = 0.0     # когда ESP32 последний раз сообщала о протечке (LEAK или T с leak=1)
+        self._lowbat_ts = 0.0
         self.sent = 0
         self._buf = ""
+
+    @property
+    def last_status(self) -> dict | None:  # старое имя (окно отладки, motor_test)
+        return self.telemetry
+
+    # ESP32 повторяет LEAK/LOWBAT каждую секунду, пока "защёлка" стоит. Поэтому флаг = "сообщала за последние 3 с":
+    # после перезагрузки ESP32 он сам сбросится.
+    @property
+    def leak(self) -> bool:
+        return time.time() - self._leak_ts < 3.0
+
+    @property
+    def lowbat(self) -> bool:
+        return time.time() - self._lowbat_ts < 3.0
 
     @property
     def name(self) -> str:
@@ -35,7 +55,7 @@ class MotorLink(ABC):
 
     @property
     def link_ok(self) -> bool:
-        """Контроллер (Control Hub или ESP32) отвечал статусом недавно?"""
+        """ESP32 (или Control Hub) присылала телеметрию недавно?"""
         return time.time() - self.last_rx < self.status_timeout_s
 
     def send(self, cmd: Command, force: bool = False) -> bool:
@@ -60,24 +80,43 @@ class MotorLink(ABC):
             time.sleep(0.05)
 
     def poll(self) -> None:
-        """Прочитать ответы ESP32 (статус), не блокируя программу."""
+        """Прочитать сообщения ESP32, не блокируя программу."""
         try:
             data = self._read()
         except OSError:
             return
-        if not data:
-            return
-        self._buf += data.decode("ascii", errors="ignore")
+        if data:
+            self.feed(data)
+
+    def feed(self, data: bytes) -> None:
+        """Разобрать пришедшие байты (вынесено отдельно — удобно для тестов)."""
+        self._buf += data.decode("utf-8", errors="replace")
         *lines, self._buf = self._buf.split("\n")
+        if len(self._buf) > 512:  # мусор без конца строки
+            self._buf = ""
         for line in lines:
             msg = parse_line(line)
-            if msg and msg["type"] == "ST":
-                if self.last_status and msg["failsafe"] and not self.last_status.get("failsafe"):
-                    log.warning("Контроллер моторов сообщает: FAILSAFE (команды не доходили > 1 с)")
-                self.last_status = msg
-                self.last_rx = time.time()
-            elif line.strip():
-                log.debug("ESP32: %s", line.strip())
+            if msg is None:
+                if line.strip():
+                    log.debug("ESP32: %s", line.strip())
+                continue
+            now = time.time()
+            self.last_rx = now
+            if msg["type"] == "T":
+                self.telemetry, self.telemetry_ts = msg, now
+                if msg["leak"]:
+                    self._set_leak(now)
+            elif msg["type"] == "LEAK":
+                self._set_leak(now)
+            elif msg["type"] == "LOWBAT":
+                if not self.lowbat:
+                    log.error("ESP32: АККУМУЛЯТОР РАЗРЯЖЕН — всё остановлено. Заряди аккумулятор и перезагрузи ESP32.")
+                self._lowbat_ts = now
+
+    def _set_leak(self, now: float) -> None:
+        if not self.leak:
+            log.error("ESP32: ПРОТЕЧКА! Моторы остановлены. Вытащи лодку и проверь корпус.")
+        self._leak_ts = now
 
     @abstractmethod
     def _write(self, data: bytes) -> None: ...
@@ -90,14 +129,14 @@ class MotorLink(ABC):
 
 
 class UdpMotorLink(MotorLink):
-    """ПК на берегу подключён к Wi-Fi точке доступа ESP32 и шлёт UDP-пакеты."""
+    """UDP по сети: виртуальный ESP32 (tools/fake_esp32.py) или запасной вариант — REV Control Hub."""
 
     def __init__(self, host: str, port: int, **kw):
         super().__init__(**kw)
         self.addr = (host, int(port))
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
-        log.info("UDP -> %s:%d (ПК должен быть подключён к Wi-Fi лодки)", host, port)
+        log.info("UDP -> %s:%d", host, port)
 
     def _write(self, data: bytes) -> None:
         self.sock.sendto(data, self.addr)
@@ -127,7 +166,7 @@ def find_esp32_port() -> str | None:
 
 
 class SerialMotorLink(MotorLink):
-    """Raspberry Pi на лодке, ESP32 подключена USB-кабелем."""
+    """Основной вариант: ESP32 подключена USB-кабелем к Raspberry Pi (или к ПК для испытаний)."""
 
     def __init__(self, port: str, baud: int = 115200, **kw):
         super().__init__(**kw)
@@ -198,7 +237,7 @@ class DryRunMotorLink(MotorLink):
 
 
 def make_link(kind: str, mcfg: dict) -> MotorLink:
-    kw = dict(send_hz=float(mcfg.get("send_hz", 10)), status_timeout_s=float(mcfg.get("status_timeout_s", 2)))
+    kw = dict(send_hz=float(mcfg.get("send_hz", 10)), status_timeout_s=float(mcfg.get("status_timeout_s", 2.5)))
     if kind == "udp":
         return UdpMotorLink(mcfg["udp_host"], mcfg["udp_port"], **kw)
     if kind == "serial":

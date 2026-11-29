@@ -1,0 +1,31 @@
+# systemd-сервис CaspianGuard AI: программа зрения стартует при включении Raspberry Pi
+# и перезапускается, если упала. Ставит его tools/pi_setup.sh (подставляет пользователя и папку).
+#
+# Полезные команды на Pi:
+#   sudo systemctl status caspianguard        — работает ли
+#   journalctl -u caspianguard -f             — журнал в реальном времени (Ctrl+C — выйти)
+#   sudo systemctl stop caspianguard          — остановить (например, чтобы запустить вручную)
+#   sudo systemctl disable caspianguard       — больше не запускать при включении
+
+[Unit]
+Description=CaspianGuard AI (vision + ESP32)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+SupplementaryGroups=dialout video
+WorkingDirectory=__DIR__
+Environment=PYTHONUNBUFFERED=1
+# даём USB-камерам и ESP32 пару секунд появиться после включения
+ExecStartPre=/bin/sleep 3
+ExecStart=__DIR__/.venv/bin/python -m vision.main --mode onboard --no-view
+Restart=always
+RestartSec=5
+# при остановке сервиса программа сама шлёт ESP32 команду "стоп"
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

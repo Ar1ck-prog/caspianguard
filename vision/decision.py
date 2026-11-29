@@ -8,6 +8,8 @@
   4. LOST    — цель только что пропала (< lost_s): продолжаем последнюю команду.
   5. PATROL  — ничего не видно: зигзаг (прямо, влево, прямо, вправо...).
 Нижняя камера видит мусор — сборщик включается (кроме тревоги).
+Поверх всего — apply_safety(): ПРОТЕЧКА (LEAK) и РАЗРЯЖЕННЫЙ АККУМУЛЯТОР (LOWBAT) от ESP32 = всё стоп.
+Подводный свет: decision.light_level из config.yaml, вкл/выкл клавишей L в окне отладки.
 
 Знак поворота: цель справа -> левый мотор сильнее правого -> лодка поворачивает вправо.
 """
@@ -19,6 +21,16 @@ from .protocol import Command
 
 def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
+
+
+def apply_safety(cmd: Command, leak: bool, lowbat: bool) -> Command:
+    """Сигналы ESP32 важнее всего: протечка или разряженный аккумулятор — моторы и конвейер стоп.
+    (ESP32 и сама уже всё остановила — здесь мы просто не спорим с ней и показываем причину.)"""
+    if leak:
+        return Command(0, 0, False, cmd.alarm, "LEAK", "WATER INSIDE THE HULL", cmd.light)
+    if lowbat:
+        return Command(0, 0, False, cmd.alarm, "LOWBAT", "battery low - charge it", 0)
+    return cmd
 
 
 class DecisionMaker:
@@ -35,6 +47,8 @@ class DecisionMaker:
         self.last_cmd = Command(state="IDLE")
         self.patrol_t0: float | None = None
         self.state = "IDLE"
+        self.light_level = int(dcfg.get("light_level", 0))
+        self.light_on = True
 
     # ---------------------------------------------------------------- помощники
     def angle_to(self, det: Detection, frame_w: int) -> float:
@@ -123,6 +137,7 @@ class DecisionMaker:
         return self._out(cmd)
 
     def _out(self, cmd: Command) -> Command:
+        cmd.light = self.light_level if self.light_on else 0
         cmd = cmd.clamped()
         self.last_cmd = cmd
         self.state = cmd.state

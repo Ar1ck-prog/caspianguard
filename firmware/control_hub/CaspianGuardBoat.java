@@ -9,9 +9,11 @@
  *   - тревога "человек в воде": светодиод хаба мигает красным, геймпад вибрирует, крупная надпись
  *     на экране Driver Station.
  *
- * Протокол (такой же, как у прошивки ESP32, см. vision/protocol.py):
- *   M,L<-100..100>,R<-100..100>   моторы       C,<0|1> сборщик     A,<0|1> тревога     S стоп всего
- *   ответ: ST,<L>,<R>,<C>,<A>,<failsafe 0|1>
+ * ЗАПАСНОЙ ВАРИАНТ. Основной — ESP32 + BTS7960 (firmware/esp32).
+ * Протокол тот же, что у ESP32 (см. vision/protocol.py):
+ *   M,<-100..100>,<-100..100>   моторы    C,<0|1> сборщик    L,<0..100> свет (у хаба нет — игнорируем)    S стоп
+ *   (старый вид M,L60,R40 и A,<0|1> тревога тоже понимаем)
+ *   ответ раз в 0,5 с: T,nan,nan,0,nan,nan,<напряжение аккумулятора хаба>
  *
  * Ручное управление (страховка): ДЕРЖИ левый бампер (LB) на геймпаде 1 — лодка слушается
  * стиков (левый стик = левый мотор, правый стик = правый мотор), команды по Wi-Fi игнорируются.
@@ -24,6 +26,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -82,6 +85,7 @@ public class CaspianGuardBoat extends LinearOpMode {
         // Сборщик на хабе необязателен (конвейер может крутить LEGO SPIKE отдельно)
         DcMotorSimple collector = hardwareMap.tryGet(DcMotorSimple.class, "collector");
         List<LynxModule> hubs = hardwareMap.getAll(LynxModule.class);
+        List<VoltageSensor> batteries = hardwareMap.getAll(VoltageSensor.class);
 
         DatagramSocket sock = new DatagramSocket(null);
         try {
@@ -160,8 +164,9 @@ public class CaspianGuardBoat extends LinearOpMode {
                 // 5) Статус "мозгу"
                 if (replyAddr != null && now - lastStatus >= STATUS_MS) {
                     lastStatus = now;
-                    String st = "ST," + Math.round(curL * 100) + "," + Math.round(curR * 100) + ","
-                            + (collectorOn ? 1 : 0) + "," + (alarmOn ? 1 : 0) + "," + (failsafe ? 1 : 0) + "\n";
+                    double volts = batteries.isEmpty() ? Double.NaN : batteries.get(0).getVoltage();
+                    String vb = Double.isNaN(volts) ? "nan" : String.format(java.util.Locale.US, "%.2f", volts);
+                    String st = "T,nan,nan,0,nan,nan," + vb + "\n";
                     byte[] out = st.getBytes(StandardCharsets.US_ASCII);
                     try {
                         sock.send(new DatagramPacket(out, out.length, replyAddr, replyPort));
@@ -196,12 +201,15 @@ public class CaspianGuardBoat extends LinearOpMode {
         String[] parts = line.split(",");
         String kind = parts[0].toUpperCase();
         try {
-            if (kind.equals("M") && parts.length == 3
-                    && parts[1].toUpperCase().startsWith("L") && parts[2].toUpperCase().startsWith("R")) {
-                targetL = (int) clamp(Integer.parseInt(parts[1].substring(1)), -100, 100);
-                targetR = (int) clamp(Integer.parseInt(parts[2].substring(1)), -100, 100);
+            if (kind.equals("M") && parts.length == 3) {
+                targetL = (int) clamp(Integer.parseInt(stripPrefix(parts[1], "L")), -100, 100);
+                targetR = (int) clamp(Integer.parseInt(stripPrefix(parts[2], "R")), -100, 100);
                 lastCmdMs = System.currentTimeMillis();
                 return;
+            }
+            if (kind.equals("L") && parts.length == 2) {
+                int level = Integer.parseInt(parts[1].trim());   // подводного света у хаба нет
+                if (level >= 0 && level <= 100) return;
             }
             if ((kind.equals("C") || kind.equals("A")) && parts.length == 2
                     && (parts[1].equals("0") || parts[1].equals("1"))) {
@@ -222,6 +230,12 @@ public class CaspianGuardBoat extends LinearOpMode {
             // упадём ниже в счётчик ошибок
         }
         badLines++;
+    }
+
+    /** "L60" -> "60" (старый вид протокола), "60" -> "60". */
+    private static String stripPrefix(String s, String prefix) {
+        s = s.trim();
+        return s.toUpperCase().startsWith(prefix) ? s.substring(1) : s;
     }
 
     private static double clamp(double v, double lo, double hi) {

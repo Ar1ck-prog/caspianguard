@@ -43,8 +43,11 @@ def crop(frame: np.ndarray, xyxy, pad: float = 0.15) -> np.ndarray:
 
 
 class TrackRegistry:
-    def __init__(self, min_conf: float = 0.4, min_frames: int = 3, forget_s: float = 10.0):
+    def __init__(self, min_conf: float = 0.4, min_frames: int = 3, forget_s: float = 10.0,
+                 class_min_conf: dict[str, float] | None = None):
         self.min_conf, self.min_frames, self.forget_s = min_conf, min_frames, forget_s
+        # свой порог для отдельных классов: например, тревога "человек в воде" пишется уже с 0.25
+        self.class_min_conf = {k: float(v) for k, v in (class_min_conf or {}).items()}
         self.tracks: dict[tuple[str, int], Track] = {}
         self.counts: Counter = Counter()   # уникальные объекты по классам (то, что уже стало событием)
 
@@ -66,7 +69,8 @@ class TrackRegistry:
             if d.conf > t.best_conf:
                 t.best_conf, t.best_det = d.conf, d
                 t.best_crop = crop(frame, d.xyxy)
-            if not t.reported and t.frames >= self.min_frames and t.best_conf >= self.min_conf:
+            thr = self.class_min_conf.get(t.name, self.min_conf)
+            if not t.reported and t.frames >= self.min_frames and t.best_conf >= thr:
                 t.reported = True
                 self.counts[t.name] += 1
                 new_events.append(t)

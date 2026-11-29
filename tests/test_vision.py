@@ -27,15 +27,57 @@ def det(name, x1, y1, x2, y2, conf=0.8, tid=1, cam="front"):
 
 # ----------------------------------------------------------------------------- протокол
 def test_protocol_roundtrip_and_clamp():
-    data = encode(Command(150, -40, True, False)).decode()
-    assert data == "M,L100,R-40\nC,1\nA,0\n"
+    data = encode(Command(150, -40, True, False, light=130)).decode()
+    assert data == "M,100,-40\nC,1\nL,100\n"
     msgs = [parse_line(x) for x in data.splitlines()]
     assert msgs[0] == {"type": "M", "left": 100, "right": -40}
     assert msgs[1] == {"type": "C", "on": True}
+    assert msgs[2] == {"type": "L", "level": 100}
     assert parse_line("S") == {"type": "S"}
-    assert parse_line("ST,10,20,1,0,1")["failsafe"] is True
-    for bad in ["", "M,60,40", "C,2", "X,1", "M,Lxx,R1"]:
-        assert parse_line(bad) is None
+    for bad in ["", "M,L60,R40", "M,60", "C,2", "L,101", "X,1", "M,xx,1", "# комментарий ESP32"]:
+        assert parse_line(bad) is None, bad
+
+
+def test_protocol_telemetry_and_alarms():
+    t = parse_line("T,43.646012,51.158034,0,14.25,nan,12.31")
+    assert t["type"] == "T" and abs(t["lat"] - 43.646012) < 1e-9 and t["ph"] is None and not t["leak"]
+    assert t["temp"] == 14.25 and t["vbat"] == 12.31
+    t = parse_line("T,nan,nan,1,nan,nan,nan")
+    assert t["lat"] is None and t["leak"] is True and t["vbat"] is None
+    assert parse_line("LEAK") == {"type": "LEAK"} and parse_line("LOWBAT") == {"type": "LOWBAT"}
+
+
+def test_link_tracks_telemetry_leak_and_lowbat():
+    from vision.motor_link import DryRunMotorLink
+    link = DryRunMotorLink()
+    link.feed(b"# === CaspianGuard ESP32 ===\nT,43.6,51.1,0,15.0,nan,12.5\n")
+    assert link.telemetry["temp"] == 15.0 and not link.leak and not link.lowbat
+    link.feed(b"T,43.6,51.1,0,15.0,nan,12.5\nLE")   # строка пришла по кусочкам
+    assert not link.leak
+    link.feed(b"AK\n")
+    assert link.leak
+    link.feed(b"LOWBAT\n")
+    assert link.lowbat
+    link._leak_ts = link._lowbat_ts = 0.0       # ESP32 перезагрузили: LEAK/LOWBAT больше не приходят
+    assert not link.leak and not link.lowbat
+
+
+def test_safety_overrides_everything():
+    from vision.decision import apply_safety
+    c = Command(60, 60, True, False, "APPROACH", "x", 50)
+    s = apply_safety(c, leak=True, lowbat=False)
+    assert (s.left, s.right, s.collector, s.state) == (0, 0, False, "LEAK")
+    s = apply_safety(c, leak=False, lowbat=True)
+    assert (s.left, s.right, s.collector, s.light, s.state) == (0, 0, False, 0, "LOWBAT")
+    assert apply_safety(c, False, False) is c
+
+
+def test_light_level_from_config():
+    dm = make_dm()
+    c = dm.update([], [], W, H, now=1.0)
+    assert c.light == load_config()["decision"].get("light_level", 0)
+    dm.light_on = False
+    assert dm.update([], [], W, H, now=1.1).light == 0
 
 
 # ----------------------------------------------------------------------------- решения
@@ -139,6 +181,31 @@ def test_registry_reports_each_object_once():
     assert new == []  # один кадр — ещё не событие
 
 
+def test_alarm_event_with_low_confidence():
+    """Человек с уверенностью 0.3: тревога срабатывает (порог 0.25) — значит и событие должно записаться."""
+    ecfg = load_config()["events"]
+    reg = TrackRegistry(ecfg["min_conf"], ecfg["min_frames"], class_min_conf=ecfg.get("class_min_conf"))
+    frame = np.zeros((H, W, 3), np.uint8)
+    new = []
+    for i in range(3):
+        new += reg.update([det("person_in_water", 10, 10, 80, 120, conf=0.30, tid=9)], frame, now=float(i))
+        new += reg.update([det("bottle", 200, 10, 240, 50, conf=0.30, tid=10)], frame, now=float(i))
+    assert [t.name for t in new] == ["person_in_water"]   # бутылка с 0.30 — ниже обычного порога 0.40
+
+
+def test_person_alarm_at_detector_threshold():
+    dm = make_dm()
+    cfg = load_config()
+    assert cfg["detector"]["class_conf"]["person_in_water"] == 0.25
+    person = [det("person_in_water", 100, 100, 200, 300, conf=0.26, tid=7)]
+    states = [dm.update(person, [], W, H, now=1.0 + i * 0.1).state for i in range(cfg["decision"]["alarm_frames"])]
+    assert states[-1] == "ALARM" and "ALARM" not in states[:-1]
+    # прервалась серия — счёт с нуля
+    dm2 = make_dm()
+    seq = [person, person, [], person, person]
+    assert all(dm2.update(d, [], W, H, now=1.0 + i * 0.1).state != "ALARM" for i, d in enumerate(seq))
+
+
 # ----------------------------------------------------------------------------- очередь событий
 class _FakeSupabase(BaseHTTPRequestHandler):
     received = []
@@ -179,11 +246,40 @@ def test_event_queue_offline_then_upload(tmp_path):
     store.close()
 
 
+def test_telemetry_queue_upload(tmp_path):
+    store = EventStore(tmp_path / "ev.sqlite", tmp_path / "crops", "test-boat")
+    store.url, store.key = "http://127.0.0.1:9", "sb_secret_test"
+    store.add_telemetry(43.6, 51.1, "esp32", 14.2, None, 12.4, False)
+    store.add_telemetry(None, None, "esp32", None, 7.9, 12.3, True)
+    assert store.upload_telemetry() == 0   # нет связи — ждут в очереди
+    srv = HTTPServer(("127.0.0.1", 0), _FakeSupabase)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    store.url = f"http://127.0.0.1:{srv.server_port}"
+    _FakeSupabase.received.clear()
+    assert store.upload_telemetry() == 2 and store.upload_telemetry() == 0
+    (path, _, body), = _FakeSupabase.received
+    rows = json.loads(body)
+    assert path.startswith("/rest/v1/telemetry") and len(rows) == 2
+    assert rows[0]["water_temp_c"] == 14.2 and rows[0]["boat_id"] == "test-boat" and rows[1]["leak"] is True
+    srv.shutdown()
+    store.close()
+
+
 # ----------------------------------------------------------------------------- виртуальный ESP32
 def test_fake_esp32_failsafe():
     esp = FakeEsp32()
-    esp.handle("M,L60,R40\nC,1\n", now=10.0)
+    esp.handle("M,60,40\nC,1\nL,30\n", now=10.0)
     esp.tick(10.5)
-    assert (esp.left, esp.right, esp.collector, esp.failsafe) == (60, 40, True, False)
+    assert (esp.left, esp.right, esp.conveyor, esp.light, esp.failsafe) == (60, 40, True, 30, False)
     esp.tick(11.2)  # > 1 с без команд
-    assert (esp.left, esp.right, esp.collector, esp.failsafe) == (0, 0, False, True)
+    assert (esp.left, esp.right, esp.conveyor, esp.failsafe) == (0, 0, False, True)
+
+
+def test_fake_esp32_leak_latches():
+    esp = FakeEsp32()
+    esp.handle("M,60,40\n", now=1.0)
+    assert esp.trigger_leak() == b"LEAK\n"
+    esp.handle("M,60,40\nC,1\n", now=1.1)            # команды после протечки не двигают моторы
+    assert (esp.left, esp.right, esp.conveyor) == (0, 0, False)
+    tel = esp.telemetry(2.0).decode().splitlines()
+    assert parse_line(tel[0])["leak"] is True and tel[1] == "LEAK"

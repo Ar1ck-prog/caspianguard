@@ -10,23 +10,24 @@ project:
 
 # ---------------------------------------------------------------------
 # РЕЖИМ РАБОТЫ "мозга":
-#   shore   — на ПК на берегу: видеокарта, команды на ESP32 по Wi-Fi (UDP), GPS фейковый
-#   onboard — на Raspberry Pi 5 на лодке: модель NCNN, Pi подключён к Wi-Fi Control Hub, настоящий GPS
+#   shore   — испытания на ПК: видеокарта, ESP32 по USB-кабелю к ПК, GPS фейковый (точки на карте у Актау)
+#   onboard — на лодке: Raspberry Pi 5, модель NCNN, ESP32 по USB-кабелю к Pi, GPS от ESP32
+# На Raspberry Pi режим onboard включает сервис (vision.main --mode onboard), здесь можно оставить shore.
 # ---------------------------------------------------------------------
 mode: shore
 
 shore:
   model: models/caspianguard.pt
   device: 0                 # видеокарта
-  link: udp                 # udp | serial | dry   (dry = ничего не отправлять, только показывать)
-  gps: fake                 # fake | serial
+  link: serial              # serial (ESP32 по USB) | udp (виртуальная ESP32 / Control Hub) | dry (ничего не слать)
+  gps: fake                 # fake | esp32 | serial
   view: true                # окно отладки
 onboard:
   model: models/caspianguard_ncnn_model
   device: cpu
-  link: udp                 # Control Hub по Wi-Fi (serial — только если вернёмся к ESP32 по USB)
-  gps: serial
-  view: false               # на лодке нет монитора (поставь true, если подключил экран)
+  link: serial              # ESP32 по USB-кабелю
+  gps: esp32                # NEO-6M подключён к ESP32, координаты приходят в телеметрии
+  view: false               # Raspberry Pi OS Lite — без экрана
 
 # Целевые классы. Порядок = номер класса в YOLO (0, 1, 2 ...).
 # НЕ меняй порядок после того, как модель обучена!
@@ -144,7 +145,7 @@ detector:
   imgsz: 640
   tracker: bytetrack.yaml   # ByteTrack: один объект = один номер, считается один раз
   class_conf:               # свои пороги для отдельных классов (поверх порога камеры)
-    person_in_water: 0.45   # тревога должна быть уверенной
+    person_in_water: 0.25   # низкий порог: человека лучше не пропустить; от ложных тревог — alarm_frames подряд
   loop_video: true          # видеофайл крутить по кругу
 
 decision:
@@ -161,6 +162,7 @@ decision:
   collect_speed: 35
   lost_s: 1.5               # цель пропала дольше — переходим в патруль
   under_collect: true       # нижняя камера видит мусор — включить сборщик
+  light_level: 50           # подводный свет, % (0 = выкл). В окне отладки клавиша L — вкл/выкл
   patrol:                   # зигзаг: прямо — поворот налево — прямо — поворот направо ...
     speed: 40
     leg_s: 6
@@ -168,18 +170,19 @@ decision:
     turn: 30
 
 motor_link:
-  # Моторы REV HD Hex управляются REV Control Hub (программа firmware/control_hub/CaspianGuardBoat.java).
-  # Control Hub раздаёт свой Wi-Fi; его адрес в этой сети всегда 192.168.43.1.
-  # Запасной вариант на ESP32 (firmware/caspianguard_esp32): udp_host 192.168.4.1.
-  udp_host: 192.168.43.1
-  udp_port: 4210
-  serial_port: auto         # только для ESP32 по USB: auto = найти самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
+  # ОСНОВНОЙ вариант: ESP32 + 2 драйвера BTS7960 (firmware/esp32), связь по USB-кабелю.
+  serial_port: auto         # auto = найти ESP32 самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
   serial_baud: 115200
-  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe контроллера = 1 с)
-  status_timeout_s: 2       # нет ответа от контроллера дольше — "связи нет" в окне
+  # UDP: виртуальная ESP32 на этом ПК (tools/fake_esp32.py) = 127.0.0.1,
+  #      запасной вариант REV Control Hub (firmware/control_hub) = 192.168.43.1
+  udp_host: 127.0.0.1
+  udp_port: 4210
+  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe ESP32 = 1 с)
+  status_timeout_s: 2.5     # телеметрии от ESP32 нет дольше (она шлёт раз в 1 с) — "связи нет"
 
 gps:
-  serial_port: /dev/ttyAMA0 # NEO-6M на пинах Pi (UART). Через USB-переходник: /dev/ttyUSB1
+  # Используется только при gps: serial (NEO-6M прямо к Pi). Основной вариант — gps: esp32.
+  serial_port: /dev/ttyAMA0
   baud: 9600
   fake_start: [43.6460, 51.1580]   # примерно у набережной Актау (поменяй на своё место запуска)
   fake_max_speed_mps: 0.6          # скорость лодки при 100% мощности (для фейкового GPS)
@@ -189,10 +192,14 @@ events:
   crops_dir: vision/crops           # обрезанные фото найденных объектов
   min_conf: 0.40                    # событие пишется, если уверенность выше
   min_frames: 3                     # и объект был виден минимум столько кадров
+  class_min_conf:                   # свой порог события для отдельных классов
+    person_in_water: 0.25           # тревога пишется так же чутко, как срабатывает (detector.class_conf)
   upload_interval_s: 15             # как часто пытаться отправить в Supabase
   boat_id: caspianguard-1
   table: detections
   bucket: detections
+  telemetry_table: telemetry        # GPS + температура воды, pH, аккумулятор (supabase/migrations/0002)
+  telemetry_interval_s: 10          # как часто записывать телеметрию
 
 debug_view:
   max_width: 1600                   # ширина окна (обе камеры рядом)

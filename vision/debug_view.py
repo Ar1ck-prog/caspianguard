@@ -2,6 +2,7 @@
 
 Клавиши в окне:
     ПРОБЕЛ — аварийный СТОП (моторы 0) / снять стоп
+    L      — подводный свет вкл/выкл
     S      — сохранить снимок экрана в runs/
     Q, Esc — выход
 """
@@ -21,7 +22,8 @@ from .protocol import Command
 COLORS = {"bottle": (0, 200, 255), "plastic_bag": (255, 140, 0), "can": (220, 220, 220),
           "net_rope": (0, 220, 0), "other_trash": (220, 0, 220), "person_in_water": (0, 0, 255)}
 STATE_COLORS = {"ALARM": (0, 0, 255), "COLLECT": (0, 220, 0), "APPROACH": (0, 200, 255),
-                "LOST": (0, 160, 255), "PATROL": (200, 200, 200), "STOP": (0, 0, 255), "IDLE": (150, 150, 150)}
+                "LOST": (0, 160, 255), "PATROL": (200, 200, 200), "STOP": (0, 0, 255), "IDLE": (150, 150, 150),
+                "LEAK": (0, 0, 255), "LOWBAT": (0, 0, 255), "NOFRAME": (0, 120, 255)}
 WIN = "CaspianGuard AI"
 
 
@@ -75,8 +77,9 @@ class DebugView:
         x = 330
         cv2.putText(panel, f"L {cmd.left:+4d}   R {cmd.right:+4d}", (x, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     (255, 255, 255), 2)
-        cv2.putText(panel, f"collector {'ON' if cmd.collector else 'off'}   alarm {'ON' if cmd.alarm else 'off'}",
-                    (x, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+        cv2.putText(panel, f"conveyor {'ON' if cmd.collector else 'off'}  light {cmd.light}%  "
+                    f"alarm {'ON' if cmd.alarm else 'off'}",
+                    (x, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
         self._bar(panel, x, 75, cmd.left, "L")
         self._bar(panel, x + 160, 75, cmd.right, "R")
         x2 = x + 380
@@ -86,14 +89,18 @@ class DebugView:
                     link_col, 1)
         g = info.get("gps")
         gps_txt = f"GPS {g.source}: {g.lat:.5f}, {g.lon:.5f}" if g and g.fix else "GPS: no fix"
-        cv2.putText(panel, gps_txt, (x2, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+        t = info.get("telemetry")
+        if t:
+            f = lambda v, unit, nd=1: "--" if v is None else f"{v:.{nd}f}{unit}"  # noqa: E731
+            gps_txt += f" | water {f(t.get('temp'), 'C')} pH {f(t.get('ph'), '', 2)} bat {f(t.get('vbat'), 'V', 2)}"
+        cv2.putText(panel, gps_txt[:95], (x2, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         cv2.putText(panel, f"events {info.get('events', 0)} (queue {info.get('pending', 0)})  "
                     f"counts {info.get('counts', '')}"[:90], (x2, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (200, 200, 200), 1)
-        cv2.putText(panel, "SPACE = emergency stop   S = screenshot   Q = quit", (x2, 100),
+        cv2.putText(panel, "SPACE = emergency stop   L = light   S = screenshot   Q = quit", (x2, 100),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (150, 150, 150), 1)
         out = np.vstack([view, panel])
-        if cmd.state in ("ALARM", "STOP") and int(time.time() * 3) % 2 == 0:  # мигающая красная рамка
+        if cmd.state in ("ALARM", "STOP", "LEAK", "LOWBAT") and int(time.time() * 3) % 2 == 0:  # мигающая рамка
             cv2.rectangle(out, (0, 0), (out.shape[1] - 1, out.shape[0] - 1), (0, 0, 255), 12)
         if out.shape[1] > self.max_width:
             k = self.max_width / out.shape[1]
@@ -124,6 +131,8 @@ class DebugView:
             return "quit"
         if key == ord(" "):
             return "stop"
+        if key == ord("l"):
+            return "light"
         if key == ord("s"):
             p = ROOT / "runs" / f"screenshot_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
             p.parent.mkdir(exist_ok=True)

@@ -21,10 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.config import load_config  # noqa: E402
 from common.log import setup_logging  # noqa: E402
 from vision.capture import FrameSource  # noqa: E402
-from vision.decision import DecisionMaker  # noqa: E402
+from vision.decision import DecisionMaker, apply_safety  # noqa: E402
 from vision.detector import Detector  # noqa: E402
 from vision.events import Event, EventStore, now_iso  # noqa: E402
-from vision.gps import FakeGps, SerialGps  # noqa: E402
+from vision.gps import Esp32Gps, FakeGps, SerialGps  # noqa: E402
 from vision.motor_link import make_link  # noqa: E402
 from vision.protocol import Command  # noqa: E402
 from vision.tracker import TrackRegistry  # noqa: E402
@@ -45,9 +45,12 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="не отправлять команды на ESP32")
     ap.add_argument("--no-view", action="store_true", help="без окна отладки")
     ap.add_argument("--benchmark", type=int, default=0, help="обработать N кадров и показать FPS")
-    ap.add_argument("--udp-host", help="адрес ESP32 для UDP (127.0.0.1 — виртуальный ESP32 на этом ПК)")
+    ap.add_argument("--link", choices=["serial", "udp", "dry"], help="переопределить связь с ESP32 из config.yaml")
+    ap.add_argument("--udp-host", help="адрес для UDP (127.0.0.1 — виртуальная ESP32 на этом ПК); включает --link udp")
     ap.add_argument("--seconds", type=float, default=0, help="завершить работу через N секунд")
     ap.add_argument("--record", help="записать окно отладки в видеофайл, например runs/demo.mp4")
+    ap.add_argument("--no-upload", action="store_true",
+                    help="испытания: не отправлять события в Supabase (и писать их в отдельную тестовую базу)")
     args = ap.parse_args()
 
     log = setup_logging("vision")
@@ -76,17 +79,30 @@ def main() -> int:
         return 1
 
     decision = DecisionMaker(cfg["decision"], cfg["cameras"]["front"].get("hfov_deg", 70))
-    link_kind = "dry" if args.dry_run else mcfg["link"]
+    link_kind = "dry" if args.dry_run else (args.link or ("udp" if args.udp_host else mcfg["link"]))
     if args.udp_host:
         cfg["motor_link"]["udp_host"] = args.udp_host
     link = make_link(link_kind, cfg["motor_link"])
     gcfg = cfg["gps"]
-    gps = FakeGps(gcfg["fake_start"], gcfg.get("fake_max_speed_mps", 0.6)) if mcfg["gps"] == "fake" \
-        else SerialGps(gcfg["serial_port"], int(gcfg["baud"]))
+    if mcfg["gps"] == "fake":
+        gps = FakeGps(gcfg["fake_start"], gcfg.get("fake_max_speed_mps", 0.6))
+    elif mcfg["gps"] == "esp32":
+        gps = Esp32Gps(link)
+    else:
+        gps = SerialGps(gcfg["serial_port"], int(gcfg["baud"]))
     ecfg = cfg["events"]
-    store = EventStore(ecfg["db_path"], ecfg["crops_dir"], ecfg["boat_id"], ecfg["table"], ecfg["bucket"],
-                       float(ecfg["upload_interval_s"]))
-    registry = TrackRegistry(float(ecfg["min_conf"]), int(ecfg["min_frames"]))
+    db_path, crops_dir = ecfg["db_path"], ecfg["crops_dir"]
+    if args.no_upload:  # тестовые события не смешиваем с настоящими: отдельная база, без отправки
+        db_path, crops_dir = "runs/test_events.sqlite", "runs/test_crops"
+    store = EventStore(db_path, crops_dir, ecfg["boat_id"], ecfg["table"], ecfg["bucket"],
+                       float(ecfg["upload_interval_s"]), ecfg.get("telemetry_table", "telemetry"))
+    if args.no_upload:
+        store.url = ""
+        log.info("Испытание: события пишутся в %s и в Supabase НЕ отправляются", db_path)
+    registry = TrackRegistry(float(ecfg["min_conf"]), int(ecfg["min_frames"]),
+                             class_min_conf=ecfg.get("class_min_conf"))
+    telemetry_every = float(ecfg.get("telemetry_interval_s", 10))
+    t_telemetry = 0.0
     view = None
     if mcfg.get("view", True) and not args.no_view and not args.benchmark:
         from vision.debug_view import DebugView
@@ -120,8 +136,20 @@ def main() -> int:
             info_cache.update(t=time.time(), pending=store.pending_count(), events=store.total_count())
         counts = " ".join(f"{k}:{v}" for k, v in registry.counts.items())
         return {"mode": mode, "link": link.name, "link_ok": link.link_ok, "gps": gps.get(), "fps": fps,
-                "events": info_cache["events"], "pending": info_cache["pending"], "counts": counts}
-    log.info("Работаю. %s", "Окно: ПРОБЕЛ = аварийный стоп, Q = выход." if view else "Ctrl+C = выход.")
+                "events": info_cache["events"], "pending": info_cache["pending"], "counts": counts,
+                "telemetry": link.telemetry if link.link_ok else None}
+
+    def save_telemetry(now: float) -> None:
+        """Раз в telemetry_every секунд: GPS + температура воды, pH, аккумулятор -> очередь -> Supabase."""
+        nonlocal t_telemetry
+        t = link.telemetry
+        if now - t_telemetry < telemetry_every or not t or not link.link_ok:
+            return
+        t_telemetry = now
+        g = gps.get()
+        store.add_telemetry(g.lat if g.fix else None, g.lon if g.fix else None, g.source,
+                            t.get("temp"), t.get("ph"), t.get("vbat"), link.leak)
+    log.info("Работаю. %s", "Окно: ПРОБЕЛ = аварийный стоп, L = свет, Q = выход." if view else "Ctrl+C = выход.")
 
     try:
         while True:
@@ -161,6 +189,9 @@ def main() -> int:
                     cmd = Command(state="NOFRAME", reason="no camera frames")
                     link.stop()
                 link.poll()
+                save_telemetry(now)
+                if link.leak or link.lowbat:   # ESP32 сообщила о беде, а камер нет — всё равно показываем
+                    cmd = apply_safety(cmd, link.leak, link.lowbat)
                 if view:
                     if view.show(view.compose(frames, dets, cmd, info(), decision.target_id)) == "quit":
                         break
@@ -176,12 +207,16 @@ def main() -> int:
                 fh, fw = frames["front"].shape[:2]
             cmd = decision.update(dets.get("front", []), dets.get("under", []), fw, fh, now)
             if estop:
-                cmd = Command(0, 0, False, cmd.alarm, "STOP", "emergency stop (SPACE)")
+                cmd = Command(0, 0, False, cmd.alarm, "STOP", "emergency stop (SPACE)", cmd.light)
+            cmd = apply_safety(cmd, link.leak, link.lowbat)   # протечка / аккумулятор — важнее всего
             link.send(cmd)
             link.poll()
+            save_telemetry(now)
             gps.update_motion(cmd.left, cmd.right)
             if cmd.state != last_state:
-                (log.warning if cmd.state == "ALARM" else log.info)(
+                level = log.error if cmd.state in ("LEAK", "LOWBAT") else (
+                    log.warning if cmd.state == "ALARM" else log.info)
+                level(
                     "Состояние: %s (%s) -> L%+d R%+d, сборщик %s", cmd.state, cmd.reason, cmd.left, cmd.right,
                     "ВКЛ" if cmd.collector else "выкл")
                 last_state = cmd.state
@@ -195,6 +230,9 @@ def main() -> int:
                     log.warning("АВАРИЙНЫЙ СТОП %s", "ВКЛЮЧЁН" if estop else "снят")
                     if estop:
                         link.stop()
+                if key == "light":
+                    decision.light_on = not decision.light_on
+                    log.info("Подводный свет %s", f"ВКЛ ({decision.light_level}%)" if decision.light_on else "ВЫКЛ")
 
             loop_times.append(time.time() - now)
             if args.benchmark and processed >= args.benchmark:

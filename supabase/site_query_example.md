@@ -114,7 +114,44 @@ order by detected_at desc
 limit 20;
 ```
 
-## 4. Проверка прав (RLS)
+## 4. Карта температуры и pH воды (телеметрия, для исследования BioGlow)
+
+Лодка раз в 10 секунд пишет в таблицу `telemetry` координаты, температуру воды (DS18B20), pH, напряжение аккумулятора и флаг протечки.
+Вид `water_map` содержит только точки с координатами и хотя бы одним замером воды.
+
+В странице из раздела 1 добавь перед `</script>`:
+
+```js
+  const { data: water } = await supabase
+    .from("water_map")
+    .select("*")
+    .gte("recorded_at", since)
+    .order("recorded_at", { ascending: true })
+    .limit(5000);
+  // цвет точки по температуре: синий — холодно (10 °C), красный — тепло (30 °C)
+  const color = (t) => {
+    const k = Math.max(0, Math.min(1, ((t ?? 20) - 10) / 20));
+    return `rgb(${Math.round(255 * k)}, 80, ${Math.round(255 * (1 - k))})`;
+  };
+  (water ?? []).forEach((w) => L.circleMarker([w.lat, w.lon], {
+      radius: 4, color: color(w.water_temp_c), fillOpacity: 0.7, stroke: false,
+    }).addTo(map).bindPopup(
+      `вода ${w.water_temp_c?.toFixed(1) ?? "—"} °C, pH ${w.ph?.toFixed(2) ?? "—"}<br>` +
+      new Date(w.recorded_at).toLocaleString("ru-RU")));
+```
+
+SQL для презентации — средняя температура и pH по дням:
+
+```sql
+select date_trunc('day', recorded_at) as day,
+       round(avg(water_temp_c)::numeric, 1) as temp_c,
+       round(avg(ph)::numeric, 2)           as ph,
+       count(*)                              as points
+from telemetry
+group by 1 order by 1;
+```
+
+## 5. Проверка прав (RLS)
 
 С публичным ключом **запись должна не проходить**:
 

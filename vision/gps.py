@@ -1,4 +1,5 @@
-"""GPS: NEO-6M (сообщения NMEA через pyserial) или фейковые координаты у берега Актау (режим shore).
+"""GPS: от ESP32 (основной вариант — NEO-6M подключён к ESP32), NEO-6M напрямую через pyserial,
+или фейковые координаты у берега Актау (испытания без лодки).
 
 NEO-6M по умолчанию шлёт строки вида:
     $GPRMC,123519,A,4338.760,N,05109.480,E,0.5,054.7,281126,,,A*hh
@@ -111,6 +112,29 @@ class SerialGps(threading.Thread):
 
     def stop(self) -> None:
         self._stop.set()
+
+
+class Esp32Gps:
+    """GPS подключён к ESP32 (UART2, пины 16/17): координаты приходят в телеметрии T раз в секунду."""
+
+    def __init__(self, link):
+        self.link = link   # vision.motor_link.MotorLink
+
+    def get(self) -> GpsFix:
+        t = getattr(self.link, "telemetry", None)
+        ts = getattr(self.link, "telemetry_ts", 0.0)
+        if not t or t.get("lat") is None or t.get("lon") is None or time.time() - ts > 5:
+            return GpsFix(source="esp32")
+        return GpsFix(t["lat"], t["lon"], True, 0, 0.0, ts, "esp32")
+
+    def update_motion(self, *_):
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
 
 
 class FakeGps:
