@@ -114,8 +114,12 @@ class FrameSource(threading.Thread):
         with self._lock:
             return self._frame, self._frame_id, self._ts
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 3.0) -> None:
+        """Остановить и ДОЖДАТЬСЯ потока: иначе он может остаться внутри OpenCV, пока Python завершается,
+        и программа упадёт при выходе ("terminate called without an active exception")."""
         self._stop.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout)
 
 
 class _PiCamera:
