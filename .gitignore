@@ -27,3 +27,8 @@ vision/events.sqlite*
 Thumbs.db
 desktop.ini
 vision/crops/
+
+# PlatformIO (сборка прошивки)
+.pio/
+firmware/esp32/.pio/
+firmware/esp32/.vscode/

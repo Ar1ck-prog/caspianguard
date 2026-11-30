@@ -275,6 +275,27 @@ def test_fake_esp32_failsafe():
     assert (esp.left, esp.right, esp.conveyor, esp.failsafe) == (0, 0, False, True)
 
 
+def test_esp32_sim_protocol_gps_and_failsafe():
+    from tools.esp32_sim import Esp32Sim
+    sim = Esp32Sim(gps_delay=2.0)
+    t0 = sim.t0
+    assert sim.feed(b"M,60,5", t0) == []                 # строка пришла не целиком
+    sim.feed(b"0\nC,1\nL,40\n", t0 + 0.1)
+    sim.step(t0 + 0.2)
+    e = sim.esp
+    assert (e.left, e.right, e.conveyor, e.light) == (60, 50, True, 40)
+    tel = parse_line(e.telemetry(t0 + 0.2).decode().splitlines()[0])
+    assert tel["lat"] is None and 10 < tel["temp"] < 20 and 11 < tel["vbat"] < 13   # спутники ещё не найдены
+    sim.feed(b"M,60,50\n", t0 + 2.5)
+    sim.step(t0 + 2.6)
+    tel = parse_line(e.telemetry(t0 + 2.6).decode().splitlines()[0])
+    assert tel["lat"] is not None and abs(tel["lat"] - 43.646) < 0.01
+    diag = sim.feed(b"?\n", t0 + 2.7)
+    assert diag and diag[0].startswith(b"# diag:") and parse_line(diag[0].decode()) is None
+    sim.step(t0 + 4.0)                                     # > 1 с без команд
+    assert (e.left, e.right, e.conveyor, e.failsafe) == (0, 0, False, True)
+
+
 def test_fake_esp32_leak_latches():
     esp = FakeEsp32()
     esp.handle("M,60,40\n", now=1.0)

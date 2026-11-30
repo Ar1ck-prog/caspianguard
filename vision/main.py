@@ -46,6 +46,8 @@ def main() -> int:
     ap.add_argument("--no-view", action="store_true", help="без окна отладки")
     ap.add_argument("--benchmark", type=int, default=0, help="обработать N кадров и показать FPS")
     ap.add_argument("--link", choices=["serial", "udp", "dry"], help="переопределить связь с ESP32 из config.yaml")
+    ap.add_argument("--serial-port", help="порт ESP32 вместо автопоиска: COM5, /dev/ttyUSB0, "
+                                          "/tmp/esp32_sim (симулятор tools/esp32_sim.py); включает --link serial")
     ap.add_argument("--udp-host", help="адрес для UDP (127.0.0.1 — виртуальная ESP32 на этом ПК); включает --link udp")
     ap.add_argument("--seconds", type=float, default=0, help="завершить работу через N секунд")
     ap.add_argument("--record", help="записать окно отладки в видеофайл, например runs/demo.mp4")
@@ -80,7 +82,10 @@ def main() -> int:
         return 1
 
     decision = DecisionMaker(cfg["decision"], cfg["cameras"]["front"].get("hfov_deg", 70))
-    link_kind = "dry" if args.dry_run else (args.link or ("udp" if args.udp_host else mcfg["link"]))
+    link_kind = "dry" if args.dry_run else (
+        args.link or ("udp" if args.udp_host else "serial" if args.serial_port else mcfg["link"]))
+    if args.serial_port:
+        cfg["motor_link"]["serial_port"] = args.serial_port
     if args.udp_host:
         cfg["motor_link"]["udp_host"] = args.udp_host
     link = make_link(link_kind, cfg["motor_link"])

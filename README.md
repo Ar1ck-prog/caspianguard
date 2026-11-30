@@ -249,9 +249,31 @@ caspianguard/
 
 ## 6. ESP32: моторы, конвейер, датчики
 
-**Основная прошивка:** `firmware/esp32/caspianguard_esp32/caspianguard_esp32.ino`. Там два драйвера BTS7960, MOSFET-ы конвейера
-и света, GPS NEO-6M, датчик протечки, DS18B20, pH и напряжение аккумулятора. Сторонние библиотеки не нужны.
-**Схема подключения, опасные места и прошивка через Arduino IDE:** [firmware/esp32/README.md](firmware/esp32/README.md).
+**Основная прошивка:** `firmware/esp32/caspianguard_esp32/caspianguard_esp32.ino`. Это проект PlatformIO
+(`firmware/esp32/platformio.ini`), который открывается и в Arduino IDE. Там два драйвера BTS7960 для двух гребных колёс:
+поворот разной скоростью колёс, плавный разгон, учёт «мёртвой зоны» медленных моторов. Ещё там MOSFET-ы конвейера и света,
+GPS NEO-6M, датчик протечки, DS18B20, pH и напряжение аккумулятора. Сторонние библиотеки не нужны.
+**Схема подключения, опасные места и прошивка:** [firmware/esp32/README.md](firmware/esp32/README.md).
+
+**Как залить, когда появится плата** (PlatformIO уже установлен на ПК команды):
+```powershell
+cd C:\caspianguard\firmware\esp32
+& $env:LOCALAPPDATA\pio-venv\Scripts\pio.exe run -t upload       # собрать и залить
+& $env:LOCALAPPDATA\pio-venv\Scripts\pio.exe device monitor      # смотреть строки T,... (Ctrl+C — выйти)
+```
+
+**Проверка программы на Pi без платы: симулятор ESP32** `tools/esp32_sim.py`. Он говорит тем же протоколом по Serial
+(виртуальный порт `/tmp/esp32_sim`), двигает GPS по командам, «меряет» температуру и аккумулятор, умеет `--leak` и `--lowbat`:
+```bash
+# на Pi, окно 1:
+.venv/bin/python tools/esp32_sim.py
+# на Pi, окно 2:
+sudo -n systemctl stop caspianguard
+.venv/bin/python tools/motor_test.py --port /tmp/esp32_sim
+.venv/bin/python -m vision.main --mode onboard --serial-port /tmp/esp32_sim --front видео.mp4 --under off --no-upload
+sudo -n systemctl start caspianguard
+```
+С ПК по проводу: `tools\esp32_sim.py --port COM5` через USB-UART переходник (TX/RX крест-накрест, общий GND).
 
 | Pi → ESP32 | | ESP32 → Pi | |
 |---|---|---|---|

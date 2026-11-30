@@ -24,7 +24,10 @@
  *
  * Только встроенные возможности пакета плат ESP32 — НИЧЕГО доустанавливать не нужно
  * (DS18B20 читается своим маленьким кодом, без библиотек OneWire/DallasTemperature).
- * Arduino IDE: плата "ESP32 Dev Module", монитор порта 115200.
+ *
+ * Сборка и прошивка (подробно — firmware/esp32/README.md):
+ *   PlatformIO:  cd firmware/esp32 && pio run -t upload && pio device monitor
+ *   Arduino IDE: открыть этот файл, плата "ESP32 Dev Module", монитор порта 115200.
  */
 
 #include <Arduino.h>
@@ -34,11 +37,16 @@
 //  НАСТРОЙКИ — меняй здесь
 // =====================================================================
 
-// ---- Моторы ----
-const bool INVERT_LEFT  = false;   // мотор крутится не в ту сторону? поменяй на true
+// ---- Моторы гребных колёс ----
+// Поворот делается разной скоростью колёс (её считает Raspberry Pi), ESP32 плавно доводит каждое колесо до цели.
+const bool INVERT_LEFT  = false;   // колесо крутится не в ту сторону? поменяй на true
 const bool INVERT_RIGHT = false;
 const int  MAX_POWER    = 100;     // ограничение мощности, %. Для первых испытаний поставь 50!
-const int  RAMP_STEP    = 4;       // плавность: на сколько % меняется мощность каждые 20 мс (0->100% за 0,5 с)
+const int  RAMP_STEP    = 2;       // плавность: на сколько % меняется мощность каждые 20 мс (0->100% за 1 с)
+// Медленные моторы с редуктором не трогаются при малом ШИМ (гудят и стоят). Любая ненулевая команда
+// растягивается на диапазон MIN_DUTY..100%. Подбери: при команде M,5,5 колёса должны еле-еле крутиться.
+const int  MIN_DUTY     = 25;      // %, 0 = отключить
+const int  DEADBAND     = 3;       // команды |p| < 3% считаем нулём
 const unsigned long FAILSAFE_MS = 1000;
 
 // ---- Конвейер и свет ----
@@ -128,12 +136,19 @@ bool ledState = false;
 String serialBuf;
 
 // ---------- моторы (BTS7960: RPWM = вперёд, LPWM = назад) ----------
+// мощность 0..100 -> скважность ШИМ с учётом "мёртвой зоны" медленного мотора
+int powerToDuty(int a) {
+  if (a < DEADBAND) return 0;
+  return MIN_DUTY + (long)(100 - MIN_DUTY) * a / 100;
+}
+
 void motorWrite(int side, int p) {   // side 0 = левый, 1 = правый; p = -100..100
   int rp = side == 0 ? PIN_L_RPWM : PIN_R_RPWM, lp = side == 0 ? PIN_L_LPWM : PIN_R_LPWM;
   int rc = side == 0 ? CH_L_R : CH_R_R,          lc = side == 0 ? CH_L_L : CH_R_L;
+  int duty = powerToDuty(abs(p));
   // никогда не подаём ШИМ на оба входа сразу
-  pwmWrite(rp, rc, p > 0 ? p : 0);
-  pwmWrite(lp, lc, p < 0 ? -p : 0);
+  pwmWrite(rp, rc, p > 0 ? duty : 0);
+  pwmWrite(lp, lc, p < 0 ? duty : 0);
 }
 
 void applyMotors() {
