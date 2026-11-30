@@ -72,8 +72,9 @@ def main() -> int:
             continue
         sources[name] = FrameSource(name, parse_source(src), cc.get("width", 640), cc.get("height", 480),
                                     cc.get("fps", 30), loop=bool(dcfg.get("loop_video", True)) and not args.benchmark)
+        imgsz = int(mcfg.get("imgsz", dcfg["imgsz"]))   # свой размер входа у режима (на Pi — 480)
         detectors[name] = Detector(name, args.model or mcfg["model"], mcfg["device"], float(cc["conf"]),
-                                   int(dcfg["imgsz"]), dcfg.get("tracker", "bytetrack.yaml"), dcfg.get("class_conf"))
+                                   imgsz, dcfg.get("tracker", "bytetrack.yaml"), dcfg.get("class_conf"))
     if not sources:
         log.error("Ни одной камеры не включено — проверь раздел cameras в config.yaml")
         return 1

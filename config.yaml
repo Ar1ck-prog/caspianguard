@@ -23,7 +23,8 @@ shore:
   gps: fake                 # fake | esp32 | serial
   view: true                # окно отладки
 onboard:
-  model: models/caspianguard_ncnn_model
+  model: models/caspianguard_480_ncnn_model   # вход 480: на Pi ~10 кадров/с на камеру (640: ~6), точность почти та же
+  imgsz: 480                # размер входа модели в этом режиме (должен совпадать с моделью)
   device: cpu
   link: serial              # ESP32 по USB-кабелю
   gps: esp32                # NEO-6M подключён к ESP32, координаты приходят в телеметрии
