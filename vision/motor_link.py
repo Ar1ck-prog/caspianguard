@@ -174,6 +174,7 @@ class SerialMotorLink(MotorLink):
         self.ser = None
         self._lock = threading.Lock()
         self._next_try = 0.0
+        self._last_warn = 0.0
         self._connect()
 
     def _connect(self) -> None:
@@ -183,7 +184,10 @@ class SerialMotorLink(MotorLink):
             return
         port = find_esp32_port() if str(self.port_cfg).lower() == "auto" else self.port_cfg
         if not port:
-            log.warning("ESP32 не найдена среди USB-портов. Проверь кабель (нужен кабель С ДАННЫМИ, не только зарядка).")
+            if time.time() - self._last_warn > 60:   # не чаще раза в минуту — не засоряем журнал
+                self._last_warn = time.time()
+                log.warning("ESP32 не найдена среди USB-портов. Проверь кабель (нужен кабель С ДАННЫМИ, не только "
+                            "зарядка). Ищу каждые 3 с...")
             self._next_try = time.time() + 3
             return
         try:

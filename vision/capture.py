@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import threading
 import time
 from pathlib import Path
 
-import cv2
+# OpenCV без этого пишет 2 строки предупреждений на каждую попытку открыть отсутствующую камеру
+os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
+import cv2  # noqa: E402
 import numpy as np
 
 from common.config import resolve
@@ -36,6 +39,7 @@ class FrameSource(threading.Thread):
         self.ended = False      # видеофайл закончился (если не по кругу)
         self.connected = False
         self.capture_fps = 0.0
+        self._last_warn = 0.0
 
     # --- открытие источника
     def _open(self):
@@ -62,8 +66,11 @@ class FrameSource(threading.Thread):
             if cap is None:
                 cap = self._open()
                 if not cap.isOpened():
-                    if self.connected or self._frame_id == 0:
-                        log.warning("[%s] не могу открыть источник %r, пробую снова...", self.cam_name, self.source)
+                    # сообщаем сразу, когда камера пропала, а потом не чаще раза в минуту (не засоряем журнал)
+                    if self.connected or time.time() - self._last_warn > 60:
+                        self._last_warn = time.time()
+                        log.warning("[%s] не могу открыть источник %r, пробую снова каждые 2 с...",
+                                    self.cam_name, self.source)
                     self.connected = False
                     cap.release()
                     cap = None
