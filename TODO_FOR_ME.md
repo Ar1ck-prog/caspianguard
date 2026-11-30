@@ -2,26 +2,17 @@
 
 Отмечай `[x]`, когда шаг сделан. Всё, что можно автоматизировать, уже автоматизировано, а здесь только то, что нужно сделать руками.
 
-## 1. Raspberry Pi: записать карту памяти
+## 1. Raspberry Pi
 
-- [ ] Скачай и установи **Raspberry Pi Imager**: https://www.raspberrypi.com/software/
-- [ ] Вставь microSD-карту в ПК → Imager → **Choose Device**: Raspberry Pi 5 → **Choose OS**:
-      *Raspberry Pi OS (other)* → **Raspberry Pi OS Lite (64-bit)** → **Choose Storage**: твоя карта.
-- [ ] **Next** → **Edit settings** (настройки):
-  - [ ] вкладка **General**:
-    - hostname: `caspianguard`
-    - username: `arlan`, пароль придумай (он понадобится, только если подключишь к Pi экран)
-    - **Configure wireless LAN**: имя и пароль Wi-Fi, к которому подключён этот ПК; страна: KZ
-    - locale: Asia/Almaty
-  - [ ] вкладка **Services**: включи **Enable SSH** → **Allow public-key authentication only** и вставь в поле ключ:
-        ```
-        ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBevgoHBHug0AC9PU8eKcjwAZv9/calUCI19mjMh9OJm caspianguard-pc
-        ```
-        (это публичная часть ключа из `C:\Users\amend\.ssh\id_ed25519.pub`; секретная часть остаётся на ПК, никому её не отправляй)
-  - [ ] **Save** → **Yes** → подтверди стирание карты → дождись «Write Successful».
-- [ ] Вставь карту в Pi, подключи питание **5 В / 5 А** (официальный блок 27 Вт). Подожди 2 минуты.
-- [ ] Напиши Claude: **«Pi включён»**. Первым делом он проверит связь командой `ssh arlan@caspianguard.local "uname -a"`,
-      а потом сам всё установит через `tools\deploy_pi.ps1 -Setup -Benchmark`.
+- [x] Карта записана, Pi включён: пользователь `arlan`, адрес **192.168.3.120**, вход с ПК по SSH-ключу работает.
+- [ ] **Один раз** запусти системную часть установки. Открой PowerShell и вставь команду, затем введи пароль arlan
+      (символы при вводе пароля не видны, это нормально):
+      ```
+      ssh -t arlan@192.168.3.120 "bash ~/caspianguard/tools/pi_setup.sh system"
+      ```
+      Она поставит системные пакеты, права на USB-порт и камеры и включит автозапуск программы.
+      Остальное (Python, модели, замер скорости) Claude делает сам.
+- [ ] Если роутер выдаст Pi другой адрес: найди Pi в списке устройств роутера и скажи Claude новый адрес.
 
 ## 2. Пайка и сборка (схема — `firmware/esp32/README.md`)
 
@@ -67,7 +58,7 @@
 ## 6. Интернет на воде (для Supabase)
 
 - [ ] Включи на телефоне точку доступа. Подключи к ней Pi (один раз, Pi дома в обычном Wi-Fi):
-      `ssh arlan@caspianguard.local "sudo nmcli dev wifi connect ИМЯ_ТОЧКИ password ПАРОЛЬ"`.
+      `ssh -t arlan@192.168.3.120 "sudo nmcli dev wifi connect ИМЯ_ТОЧКИ password ПАРОЛЬ"`.
       Pi запомнит обе сети и сам выберет ту, что рядом. Без интернета ничего не теряется: всё уйдёт в облако позже.
 
 ## 7. Безопасность ключей (после соревнований)

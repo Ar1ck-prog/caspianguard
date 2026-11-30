@@ -300,39 +300,44 @@ caspianguard/
 На лодке всё работает на Raspberry Pi 5: модель NCNN считает на процессоре, ESP32 подключена к Pi USB-кабелем,
 GPS подключён к ESP32. Программа запускается сама при включении питания (systemd-сервис `caspianguard`).
 
-### 8.1. Карта памяти (делается руками, подробно в [TODO_FOR_ME.md](TODO_FOR_ME.md))
-**Raspberry Pi Imager** → Raspberry Pi 5 → **Raspberry Pi OS Lite (64-bit)** → ⚙ настройки:
-имя хоста **`caspianguard`**, пользователь **`arlan`**, Wi-Fi с интернетом, **SSH только по ключу**. В поле ключа вставь
-содержимое `%USERPROFILE%\.ssh\id_ed25519.pub` (ключ уже создан на ПК команды).
-**Питание Pi 5: 5 В / 5 А (27 Вт)**, при слабом питании Pi зависает и отключает USB.
+**Pi команды:** Raspberry Pi 5 **4 ГБ**, Raspberry Pi OS Lite 64-bit (Debian 13 trixie, Python 3.13),
+пользователь **`arlan`**, адрес **`192.168.3.120`** (имя хоста `Ar1ck`). Вход с ПК команды по SSH-ключу
+`%USERPROFILE%\.ssh\id_ed25519`. **Питание Pi 5: 5 В / 5 А (27 Вт)**, при слабом питании Pi зависает и отключает USB.
 
-### 8.2. Первая установка — одна команда с ПК
+> Если роутер выдаст Pi другой адрес, узнай новый в списке устройств роутера и передай его скрипту: `-PiHost 192.168.x.x`.
+
+### 8.1. Первая установка
 ```powershell
-ssh arlan@caspianguard.local "uname -a"                                  # проверка связи
-powershell -ExecutionPolicy Bypass -File tools\deploy_pi.ps1 -Setup -Benchmark
+ssh arlan@192.168.3.120 "uname -a"                                         # 1. проверка связи
+powershell -ExecutionPolicy Bypass -File tools\deploy_pi.ps1 -Setup -NoStart  # 2. код + модели + Python (15–25 мин)
+ssh -t arlan@192.168.3.120 "bash ~/caspianguard/tools/pi_setup.sh system"    # 3. ОДИН раз, спросит пароль arlan (~3 мин)
+powershell -ExecutionPolicy Bypass -File tools\deploy_pi.ps1 -Benchmark      # 4. замер скорости + запуск сервиса
 ```
-Скрипт `tools/deploy_pi.ps1`:
-1. проверяет связь по SSH;
-2. упаковывает код (**только то, что сохранено в git**, поэтому сначала commit), модели NCNN (640 и 480) и `.env`;
-3. копирует всё на Pi в `~/caspianguard`;
-4. запускает на Pi `tools/pi_setup.sh` (15–25 минут), который ставит Python-окружение, PyTorch CPU, ultralytics, ncnn,
-   opencv-headless и pyserial, даёт права на USB-порт и камеры и включает автозапуск;
-5. меряет скорость модели (`-Benchmark`);
-6. перезапускает сервис. **Внимание: если ESP32 с аккумулятором подключены, моторы начнут крутиться.**
+Установка разделена на две части, потому что `sudo` на Pi спрашивает пароль:
+- **`pi_setup.sh python`** (без пароля, её запускает `deploy_pi.ps1 -Setup`): окружение `.venv`, PyTorch CPU, ultralytics,
+  ncnn, opencv-headless, pyserial и проверка;
+- **`pi_setup.sh system`** (нужен пароль, один раз): apt-пакеты, права на USB-порт и камеры, systemd-сервис `caspianguard`
+  (автозапуск) и разрешение **только** на `systemctl start/stop/restart/status caspianguard` без пароля, чтобы
+  `deploy_pi.ps1` мог перезапускать программу.
+
+Скрипт `tools/deploy_pi.ps1` проверяет связь, упаковывает код (**только то, что сохранено в git**, поэтому сначала commit),
+модели NCNN (640 и 480) и `.env`, копирует их в `~/caspianguard` на Pi и перезапускает сервис.
+**Внимание: если ESP32 с аккумулятором подключены, после запуска моторы начнут крутиться.**
 
 **Обновление** после изменений в коде: commit, затем `powershell -ExecutionPolicy Bypass -File tools\deploy_pi.ps1`.
 
-### 8.3. Камеры
-На Pi: `v4l2-ctl --list-devices` покажет номера USB-камер (`/dev/video0`, `/dev/video2`…).
-Впиши их в `cameras: ... source: {onboard: ...}` в config.yaml, сохрани в git и выполни deploy.
+### 8.2. Камеры
+На Pi: `v4l2-ctl --list-devices` покажет номера USB-камер (`/dev/video0`, `/dev/video2`…; `/dev/video19` и выше —
+это внутренние устройства самой Pi, не камеры). Впиши номера в `cameras: ... source: {onboard: ...}` в config.yaml,
+сохрани в git и выполни deploy.
 
-### 8.4. Управление сервисом (на Pi или через `ssh arlan@caspianguard.local "..."`)
+### 8.3. Управление сервисом (через `ssh arlan@192.168.3.120 "..."` или на самой Pi)
 ```bash
-sudo systemctl status caspianguard      # работает ли
+sudo -n systemctl status caspianguard   # работает ли
 journalctl -u caspianguard -f           # журнал в реальном времени (Ctrl+C — выйти)
-sudo systemctl stop caspianguard        # остановить (например, перед motor_test.py)
-sudo systemctl start caspianguard       # запустить
-sudo systemctl disable caspianguard     # не запускать при включении
+sudo -n systemctl stop caspianguard     # остановить (например, перед motor_test.py)
+sudo -n systemctl start caspianguard    # запустить
+sudo systemctl disable caspianguard     # не запускать при включении (спросит пароль)
 ```
 Интернет для Supabase на воде: Pi подключается к Wi-Fi телефона (точка доступа). Без интернета события и телеметрия ждут в очереди.
 
@@ -388,7 +393,8 @@ sudo systemctl disable caspianguard     # не запускать при вкл�
 | Мотор не крутится или дёргается, ESP32 работает | VCC модуля BTS7960 подключи к 3,3 В (не к 5 В); проверь общий минус и EN (27 / 23) |
 | Лодка поворачивает не туда | Поменяй местами провода моторов (или `INVERT`), проверь `turn_gain` |
 | ESP32 не видна в Arduino IDE | Нужен кабель с данными и драйвер CP210x или CH340 |
-| `ssh: Could not resolve hostname caspianguard.local` | Pi ещё загружается (подожди 2 мин) или в другой сети. Узнай IP в роутере и используй `-PiHost 192.168.x.x` |
+| `ssh: connect to host 192.168.3.120 ... timed out` | Pi ещё загружается (подожди 2 мин), в другой сети или роутер выдал ему другой адрес. Узнай IP в роутере и используй `-PiHost 192.168.x.x` |
+| `sudo: a password is required` при деплое | Не сделана системная часть: `ssh -t arlan@192.168.3.120 "bash ~/caspianguard/tools/pi_setup.sh system"` |
 | `Supabase отклонил событие 401` | Неверный `SUPABASE_SERVICE_KEY` в .env |
 | Много ложных срабатываний | Подними `conf` камеры в config.yaml, добавь свои фото чистой воды и переобучи |
 | Слишком часто ложная тревога | Подними `class_conf: person_in_water` и `alarm_frames` |
