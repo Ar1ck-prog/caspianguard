@@ -9,7 +9,8 @@ CaspianGuard AI — отправить код и модель на Raspberry Pi 
 
 Что копируется:
     * код — ровно то, что сохранено в git (git archive HEAD). Несохранённые правки НЕ попадут — сначала commit!
-    * models/caspianguard_ncnn_model и models/caspianguard_480_ncnn_model (в git их нет)
+    * models/caspianguard_ncnn_model и models/caspianguard_480_ncnn_model (в git их нет) — ЕСЛИ они есть на этом ПК.
+      Нет папки models (например, другой ноутбук) — модели не копируются, на Pi остаются те, что уже там лежат.
     * .env (ключи Supabase), если есть — с правами "только владелец"
 Вход — по SSH-ключу (%USERPROFILE%\.ssh\id_ed25519), пароль не нужен.
 Системную часть установки (нужен пароль sudo) один раз запускаешь сам:
@@ -63,26 +64,35 @@ try {
     $modelsTar = Join-Path $tmp "models.tar"
     & $git archive --format=tar -o $codeTar HEAD
     if ($LASTEXITCODE -ne 0) { throw "git archive не сработал" }
-    $models = @("models/caspianguard_ncnn_model", "models/caspianguard_480_ncnn_model") | Where-Object { Test-Path $_ }
-    if (-not $models) { throw "Нет models/caspianguard_ncnn_model — запусти training\export.py" }
-    & "$env:WINDIR\System32\tar.exe" -cf $modelsTar @models
-    if ($LASTEXITCODE -ne 0) { throw "не удалось упаковать модели" }
+    $models = @(@("models/caspianguard_ncnn_model", "models/caspianguard_480_ncnn_model") | Where-Object { Test-Path $_ })
+    if (Test-Path $modelsTar) { Remove-Item $modelsTar -Force }   # не отправить старый архив от прошлого раза
+    if ($models.Count -gt 0) {
+        & "$env:WINDIR\System32\tar.exe" -cf $modelsTar @models
+        if ($LASTEXITCODE -ne 0) { throw "не удалось упаковать модели" }
+    }
     $commit = (& $git log --oneline -1)
     Write-Host "код: $commit"
-    Write-Host ("модели: " + ($models -join ", "))
+    if ($models.Count -gt 0) {
+        Write-Host ("модели: " + ($models -join ", "))
+    } else {
+        Write-Host "модели: на этом ПК нет папки models — не копирую, на Pi остаются прежние" -ForegroundColor Yellow
+    }
 } finally {
     Pop-Location
 }
 
 Step "3. Копирование на Pi"
-Invoke-Pi "mkdir -p ~/$RemoteDir ~/.caspianguard_upload"
-$files = @($codeTar, $modelsTar)
+Invoke-Pi "mkdir -p ~/$RemoteDir ~/.caspianguard_upload && rm -f ~/.caspianguard_upload/*.tar"
+$files = @($codeTar)
+if ($models.Count -gt 0) { $files += $modelsTar }
 $envFile = Join-Path $root ".env"
 if (Test-Path $envFile) { $files += $envFile }
 & scp @sshOpts @files "${target}:.caspianguard_upload/"
 if ($LASTEXITCODE -ne 0) { throw "scp не смог скопировать файлы" }
-$unpack = "cd ~/$RemoteDir && tar -xf ~/.caspianguard_upload/code.tar && rm -rf models/*_ncnn_model && " +
-          "tar -xf ~/.caspianguard_upload/models.tar && " +
+# старые модели на Pi удаляются, только если пришли новые
+$unpack = "cd ~/$RemoteDir && tar -xf ~/.caspianguard_upload/code.tar && " +
+          "if [ -f ~/.caspianguard_upload/models.tar ]; then rm -rf models/*_ncnn_model && " +
+          "tar -xf ~/.caspianguard_upload/models.tar; else echo 'модели не менялись'; fi && " +
           "if [ -f ~/.caspianguard_upload/.env ]; then mv ~/.caspianguard_upload/.env .env && chmod 600 .env; fi && " +
           "rm -f ~/.caspianguard_upload/*.tar && echo 'распаковано в ~/$RemoteDir'"
 Invoke-Pi $unpack
