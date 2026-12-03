@@ -3,7 +3,9 @@
 Запуск (из папки проекта):
     .venv\\Scripts\\python.exe -m vision.main                       # режим из config.yaml (shore/onboard)
     .venv\\Scripts\\python.exe -m vision.main --front video.mp4 --under video2.mp4   # тест на видеофайлах
-    .venv\\Scripts\\python.exe -m vision.main --dry-run             # без отправки команд на ESP32
+    .venv\\Scripts\\python.exe -m vision.main --dry-run             # без отправки команд на лодку
+    .venv\\Scripts\\python.exe -m vision.main --udp-host 127.0.0.1 --esp32-udp 127.0.0.1:4211 --front video.mp4
+                                         # виртуальные хаб и ESP32: tools\\fake_esp32.py --role both
     .venv\\Scripts\\python.exe -m vision.main --benchmark 300 --no-view   # замер FPS
 На Raspberry Pi:
     python -m vision.main --mode onboard
@@ -25,7 +27,7 @@ from vision.decision import DecisionMaker, apply_safety  # noqa: E402
 from vision.detector import Detector  # noqa: E402
 from vision.events import Event, EventStore, now_iso  # noqa: E402
 from vision.gps import Esp32Gps, FakeGps, SerialGps  # noqa: E402
-from vision.motor_link import make_link  # noqa: E402
+from vision.motor_link import apply_link_args, make_links  # noqa: E402
 from vision.protocol import Command  # noqa: E402
 from vision.tracker import TrackRegistry  # noqa: E402
 
@@ -42,13 +44,17 @@ def main() -> int:
     ap.add_argument("--front", help="источник верхней камеры: номер, файл или URL")
     ap.add_argument("--under", help="источник нижней камеры: номер, файл, URL или 'off'")
     ap.add_argument("--model", help="другая модель (.pt / .onnx / папка _ncnn_model)")
-    ap.add_argument("--dry-run", action="store_true", help="не отправлять команды на ESP32")
+    ap.add_argument("--dry-run", action="store_true", help="не отправлять команды на лодку")
     ap.add_argument("--no-view", action="store_true", help="без окна отладки")
     ap.add_argument("--benchmark", type=int, default=0, help="обработать N кадров и показать FPS")
-    ap.add_argument("--link", choices=["serial", "udp", "dry"], help="переопределить связь с ESP32 из config.yaml")
+    ap.add_argument("--link", choices=["serial", "udp", "dry"],
+                    help="СТАРЫЙ режим: всё через один канал (serial — ESP32 по USB, udp — один UDP-адрес). "
+                         "Без флага — два канала из config.yaml (motor_link + telemetry_link)")
     ap.add_argument("--serial-port", help="порт ESP32 вместо автопоиска: COM5, /dev/ttyUSB0, "
-                                          "/tmp/esp32_sim (симулятор tools/esp32_sim.py); включает --link serial")
-    ap.add_argument("--udp-host", help="адрес для UDP (127.0.0.1 — виртуальная ESP32 на этом ПК); включает --link udp")
+                                          "/tmp/esp32_sim (симулятор tools/esp32_sim.py)")
+    ap.add_argument("--udp-host", help="адрес Control Hub (по умолчанию 192.168.43.1; 127.0.0.1 — виртуальный хаб)")
+    ap.add_argument("--esp32-udp", metavar="HOST[:PORT]",
+                    help="ESP32 по UDP вместо USB: виртуальная ESP32 (tools/fake_esp32.py), например 127.0.0.1:4211")
     ap.add_argument("--seconds", type=float, default=0, help="завершить работу через N секунд")
     ap.add_argument("--record", help="записать окно отладки в видеофайл, например runs/demo.mp4")
     ap.add_argument("--no-upload", action="store_true",
@@ -82,13 +88,8 @@ def main() -> int:
         return 1
 
     decision = DecisionMaker(cfg["decision"], cfg["cameras"]["front"].get("hfov_deg", 70))
-    link_kind = "dry" if args.dry_run else (
-        args.link or ("udp" if args.udp_host else "serial" if args.serial_port else mcfg["link"]))
-    if args.serial_port:
-        cfg["motor_link"]["serial_port"] = args.serial_port
-    if args.udp_host:
-        cfg["motor_link"]["udp_host"] = args.udp_host
-    link = make_link(link_kind, cfg["motor_link"])
+    apply_link_args(cfg, args)
+    link = make_links(cfg, legacy="dry" if args.dry_run else (args.link or mcfg.get("link")))
     gcfg = cfg["gps"]
     if mcfg["gps"] == "fake":
         gps = FakeGps(gcfg["fake_start"], gcfg.get("fake_max_speed_mps", 0.6))
@@ -143,13 +144,13 @@ def main() -> int:
         counts = " ".join(f"{k}:{v}" for k, v in registry.counts.items())
         return {"mode": mode, "link": link.name, "link_ok": link.link_ok, "gps": gps.get(), "fps": fps,
                 "events": info_cache["events"], "pending": info_cache["pending"], "counts": counts,
-                "telemetry": link.telemetry if link.link_ok else None}
+                "telemetry": link.telemetry if link.telem_ok else None}
 
     def save_telemetry(now: float) -> None:
         """Раз в telemetry_every секунд: GPS + температура воды, pH, аккумулятор -> очередь -> Supabase."""
         nonlocal t_telemetry
         t = link.telemetry
-        if now - t_telemetry < telemetry_every or not t or not link.link_ok:
+        if now - t_telemetry < telemetry_every or not t or not link.telem_ok:
             return
         t_telemetry = now
         g = gps.get()
@@ -215,6 +216,9 @@ def main() -> int:
             if estop:
                 cmd = Command(0, 0, False, cmd.alarm, "STOP", "emergency stop (SPACE)", cmd.light)
             cmd = apply_safety(cmd, link.leak, link.lowbat)   # протечка / аккумулятор — важнее всего
+            if link.gate and not link.link_ok:                # нет связи с хабом или ESP32 — стоп (S на хаб)
+                cmd = Command(0, 0, False, cmd.alarm, "NOLINK", "no link: " + ", ".join(link.lost_channels()),
+                              cmd.light)
             link.send(cmd)
             link.poll()
             save_telemetry(now)

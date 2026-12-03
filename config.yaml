@@ -10,8 +10,9 @@ project:
 
 # ---------------------------------------------------------------------
 # РЕЖИМ РАБОТЫ "мозга":
-#   shore   — испытания на ПК: видеокарта, ESP32 по USB-кабелю к ПК, GPS фейковый (точки на карте у Актау)
-#   onboard — на лодке: Raspberry Pi 5, модель NCNN, ESP32 по USB-кабелю к Pi, GPS от ESP32
+#   shore   — испытания на ПК: видеокарта, GPS фейковый (точки на карте у Актау)
+#   onboard — на лодке: Raspberry Pi 5, модель NCNN, GPS от ESP32
+# Связь с лодкой в обоих режимах — разделы motor_link (Control Hub) и telemetry_link (ESP32) ниже.
 # На Raspberry Pi режим onboard включает сервис (vision.main --mode onboard), здесь можно оставить shore.
 # ---------------------------------------------------------------------
 mode: shore
@@ -19,14 +20,12 @@ mode: shore
 shore:
   model: models/caspianguard.pt
   device: 0                 # видеокарта
-  link: serial              # serial (ESP32 по USB) | udp (виртуальная ESP32 / Control Hub) | dry (ничего не слать)
   gps: fake                 # fake | esp32 | serial
   view: true                # окно отладки
 onboard:
   model: models/caspianguard_480_ncnn_model   # вход 480: на Pi ~10 кадров/с на камеру (640: ~6), точность почти та же
   imgsz: 480                # размер входа модели в этом режиме (должен совпадать с моделью)
   device: cpu
-  link: serial              # ESP32 по USB-кабелю
   gps: esp32                # NEO-6M подключён к ESP32, координаты приходят в телеметрии
   view: false               # Raspberry Pi OS Lite — без экрана
 
@@ -170,16 +169,29 @@ decision:
     turn_s: 2.5
     turn: 30
 
-motor_link:
-  # ОСНОВНОЙ вариант: ESP32 + 2 драйвера BTS7960 (firmware/esp32), связь по USB-кабелю.
+# ---------------------------------------------------------------------
+# Связь с лодкой: ДВА канала одновременно.
+#   Raspberry Pi ──Wi-Fi хаба (UDP)──► REV Control Hub ──► моторы left (порт 0), right (порт 1), collector (порт 2)
+#   Raspberry Pi ◄──USB Serial──────── ESP32 (GPS, температура, pH, АКБ, протечка, влажность, газ, вода, тревога)
+# Если ЛЮБОЙ канал молчит дольше link_loss_s — на хаб идёт S (стоп), пока связь не вернётся.
+# Старый режим "всё через одну ESP32": motor_link.type: serial и telemetry_link.type: none
+# (или флаг vision.main --link serial).
+# ---------------------------------------------------------------------
+motor_link:                 # МОТОРЫ: команды M (движение), C (конвейер), S (стоп)
+  type: udp                 # udp (REV Control Hub / виртуальный хаб) | serial (старый режим: моторы на ESP32) | dry
+  udp_host: 192.168.43.1    # Control Hub в своей Wi-Fi сети; виртуальный хаб на этом ПК (tools/fake_esp32.py) = 127.0.0.1
+  udp_port: 4210
+  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe хаба и ESP32 = 1 с)
+  link_loss_s: 1.0          # хаб (T раз в 0,5 с) или ESP32 молчат дольше — СТОП
+  status_timeout_s: 2.5     # только старый режим (один канал): старая прошивка ESP32 шлёт T раз в 1 с
+
+telemetry_link:             # ДАТЧИКИ: ESP32 присылает T (GPS, вода, АКБ, протечка), E (влажность, газ, вода), LEAK
+  type: serial              # serial (ESP32 по USB) | udp (виртуальная ESP32: tools/fake_esp32.py) | none (старый режим)
   serial_port: auto         # auto = найти ESP32 самому; или COM5 (Windows), /dev/ttyUSB0 (Pi)
   serial_baud: 115200
-  # UDP: виртуальная ESP32 на этом ПК (tools/fake_esp32.py) = 127.0.0.1,
-  #      запасной вариант REV Control Hub (firmware/control_hub) = 192.168.43.1
-  udp_host: 127.0.0.1
-  udp_port: 4210
-  send_hz: 10               # сколько раз в секунду отправлять команду (failsafe ESP32 = 1 с)
-  status_timeout_s: 2.5     # телеметрии от ESP32 нет дольше (она шлёт раз в 1 с) — "связи нет"
+  udp_host: 127.0.0.1       # только для type: udp (виртуальная ESP32)
+  udp_port: 4211
+  timeout_s: 1.0            # ESP32 шлёт строку раз в 0,5 с (T и E по очереди); молчит дольше — СТОП
 
 gps:
   # Используется только при gps: serial (NEO-6M прямо к Pi). Основной вариант — gps: esp32.

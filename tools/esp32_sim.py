@@ -1,14 +1,17 @@
 """Симулятор ESP32 по Serial: притворяется настоящей платой, пока её нет.
 
-Говорит тем же протоколом, что и прошивка firmware/esp32 (M, C, L, S, ? -> T, LEAK, LOWBAT, failsafe 1 с),
-двигает фейковый GPS по командам моторам, "меряет" температуру воды и напряжение аккумулятора.
+Говорит тем же протоколом, что и прошивка firmware/esp32 (M, C, L, A, S, ? -> T, E, LEAK, LOWBAT, failsafe 1 с),
+двигает фейковый GPS по командам моторам (старый режим) и "меряет" температуру воды, аккумулятор,
+влажность, газ и water sensor.
 
 1) На Raspberry Pi (или любом Linux) — БЕЗ проводов, через виртуальный порт:
        окно 1:  .venv/bin/python tools/esp32_sim.py                       # создаст порт /tmp/esp32_sim
-       окно 2:  sudo -n systemctl stop caspianguard
-                .venv/bin/python -m vision.main --mode onboard --serial-port /tmp/esp32_sim \\
+       окно 2:  .venv/bin/python tools/fake_esp32.py --role hub           # виртуальный Control Hub на UDP :4210
+       окно 3:  sudo -n systemctl stop caspianguard
+                .venv/bin/python -m vision.main --mode onboard --serial-port /tmp/esp32_sim --udp-host 127.0.0.1 \\
                      --front видео.mp4 --under off --no-upload
-       или:     .venv/bin/python tools/motor_test.py --port /tmp/esp32_sim
+       или:     .venv/bin/python tools/motor_test.py --port /tmp/esp32_sim --hub 127.0.0.1
+   Старый режим (моторы на ESP32, хаб не нужен): добавь --link serial к vision.main / motor_test.
 
 2) С ПК по настоящему проводу (USB-UART переходник ПК <-> переходник Pi, TX/RX крест-накрест, общий GND):
        .venv\\Scripts\\python.exe tools\\esp32_sim.py --port COM5
@@ -185,9 +188,11 @@ def main() -> int:
                 sim.esp.trigger_lowbat()
                 sim.vbat = 11.2
                 port.write(b"LOWBAT\n")
+            out = sim.esp.due(now)          # T раз в 1 с, E через 0,5 с после T (как прошивка)
+            if out:
+                port.write(out)
             if now - t_tel >= 1.0:
                 t_tel = now
-                port.write(sim.esp.telemetry(now))
                 if not args.quiet:
                     e = sim.esp
                     gps = f"{e.lat:.5f},{e.lon:.5f}" if e.lat is not None else "нет спутников"
