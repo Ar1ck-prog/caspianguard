@@ -233,6 +233,7 @@ Set-Alias pio $env:LOCALAPPDATA\pio-venv\Scripts\pio.exe
    Набери `?` и Enter, и увидишь «сырые» значения датчиков.
 
 Проверка в собранном виде: `tools\motor_test.py` (README → раздел 6).
+Подробно про хаб и моторы — [../control_hub/README.md](../control_hub/README.md).
 
 ## Калибровка
 
@@ -247,7 +248,7 @@ Set-Alias pio $env:LOCALAPPDATA\pio-venv\Scripts\pio.exe
 2. Промой щуп дистиллированной водой. Опусти его в раствор **pH 4** и запиши `ph_v` в `PH_V4`.
 3. Загрузи прошивку заново. В растворе pH 7 в строке `T` должно быть около 7.00.
 
-## Запасной вариант: REV Control Hub
+## Моторы: REV Control Hub
 
-Если понадобится управлять моторами REV через Control Hub, смотри [../control_hub/README.md](../control_hub/README.md).
-Протокол там тот же.
+В основной схеме моторы движения и конвейер крутит Control Hub: [../control_hub/README.md](../control_hub/README.md).
+Команды `M`, `C`, `S` идут на хаб, а ESP32 получает только `L` (свет) и `A` (тревога).
