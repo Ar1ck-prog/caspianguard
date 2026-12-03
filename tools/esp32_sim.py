@@ -129,7 +129,7 @@ class Esp32Sim:
                 e = self.esp
                 out.append((f"# diag: SIMULATOR leak={int(e.leak)} vbat={self.vbat:.2f} temp={e.temp:.2f} "
                             f"L={e.left} R={e.right} conv={int(e.conveyor)} light={e.light} "
-                            f"failsafe={int(e.failsafe)} lowbat={int(e.lowbat)}\n").encode())
+                            f"failsafe={int(e.failsafe)} lowbat={int(e.lowbat)} alarm={int(e.alarm)}\n").encode())
             else:
                 self.esp.handle(line, now)
         return out

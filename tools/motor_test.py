@@ -115,6 +115,7 @@ def main() -> int:
             ("НАЗАД", Command(-p, -p)),
             ("КОНВЕЙЕР ВКЛ (хаб, порт 2 collector; моторы стоят)", Command(0, 0, collector=True)),
             ("ПОДВОДНЫЙ СВЕТ 50% (ESP32)", Command(0, 0, light=50)),
+            ("ТРЕВОГА: мигалка и зуммер (ESP32), красный светодиод хаба", Command(0, 0, alarm=True)),
         ]
         for title, cmd in steps:
             log.info("%s — 2 секунды", title)

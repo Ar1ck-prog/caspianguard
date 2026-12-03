@@ -1,8 +1,11 @@
 /*
  * CaspianGuard AI — прошивка ESP32 (ESP32-WROOM-32 DevKit)
  * ----------------------------------------------------------
- * Raspberry Pi ("мозг") по USB-кабелю говорит ESP32, что делать; ESP32 крутит моторы через
- * два драйвера BTS7960, включает конвейер и подводный свет, читает GPS и датчики и следит за безопасностью.
+ * Raspberry Pi ("мозг") подключён к ESP32 USB-кабелем. ESP32 читает GPS и датчики (температура и pH воды,
+ * аккумулятор, протечка, 3× DHT11, 2× газ MQ, 3× water sensor, бункер HC-SR04), включает подводный свет
+ * и местную тревогу (мигалка + зуммер) и следит за безопасностью.
+ * Основная схема: моторы движения и конвейер крутит REV Control Hub (firmware/control_hub), а ESP32 — датчики.
+ * Старый режим (ESP32_MOTORS 1): ESP32 ещё и крутит моторы через два драйвера BTS7960 и конвейер через MOSFET.
  *
  * Протокол (одна строка = одна команда, конец строки '\n', USB Serial 115200):
  *   Pi -> ESP32:
@@ -10,9 +13,14 @@
  *     C,1 / C,0        конвейер вкл / выкл
  *     L,<0..100>       яркость подводного света, %                     пример: L,70
  *     S                стоп: моторы 0 сразу, конвейер выкл (свет не трогаем)
+ *     A,1 / A,0        местная тревога (мигалка + зуммер) вкл / выкл
  *     ?                диагностика: "сырые" значения датчиков (для калибровки)
  *   ESP32 -> Pi:
  *     T,<lat>,<lon>,<leak>,<temp>,<ph>,<vbat>   раз в секунду. Нет значения = nan
+ *     E,<hum1>,<hum2>,<hum3>,<gas1>,<gas2>,<water1>,<water2>,<water3>
+ *                      раз в секунду, через 0,5 с после T: влажность DHT11 (%), газ MQ (В на выходе датчика 0..5),
+ *                      water sensor (В, 0..3,3). Нет датчика = nan
+ *     B,<pct>,<cm>     бункер HC-SR04 (только если HOPPER_ENABLED 1): заполнение %, расстояние до мусора, см
  *     LEAK             протечка! (сразу и потом каждую секунду)   — моторы стоп до перезагрузки ESP32
  *     LOWBAT           аккумулятор ниже VBAT_LOW (каждую секунду) — всё стоп до перезагрузки ESP32
  *     # ...            строки для человека (Pi их пропускает)
@@ -23,7 +31,7 @@
  *   - аккумулятор < 11,4 В дольше 3 с -> всё стоп, мигает светодиод на плате.
  *
  * Только встроенные возможности пакета плат ESP32 — НИЧЕГО доустанавливать не нужно
- * (DS18B20 читается своим маленьким кодом, без библиотек OneWire/DallasTemperature).
+ * (DS18B20, DHT11 и ADS1115 читаются своим маленьким кодом, без сторонних библиотек; ADS1115 — через Wire).
  *
  * Сборка и прошивка (подробно — firmware/esp32/README.md):
  *   PlatformIO:  cd firmware/esp32 && pio run -t upload && pio device monitor
@@ -32,10 +40,32 @@
 
 #include <Arduino.h>
 #include "driver/gpio.h"
+#include <Wire.h>     // входит в пакет плат ESP32 (нужен для ADS1115)
+#include "esp_timer.h"
 
 // =====================================================================
 //  НАСТРОЙКИ — меняй здесь
 // =====================================================================
+
+// ---- Что подключено (0 = нет, 1 = есть). Эти три флага проверяются при сборке. ----
+// Моторы на ESP32 (старый режим, 2× BTS7960). В основной схеме моторы на REV Control Hub — можно поставить 0.
+#ifndef ESP32_MOTORS
+#define ESP32_MOTORS   1
+#endif
+// Модуль ADS1115 (I2C, SDA 21 / SCL 5): ещё 4 аналоговых входа — газ 2, вода 2, вода 3.
+// Без него работают только газ 1 (пин 32) и вода 1 (пин 39): других свободных входов ADC1 нет.
+#ifndef ADS_ENABLED
+#define ADS_ENABLED    0
+#endif
+// Датчик уровня бункера HC-SR04 (TRIG 18, ECHO 19 через делитель). Занимает пины правого BTS7960,
+// поэтому только вместе с ESP32_MOTORS 0 (моторы на Control Hub).
+#ifndef HOPPER_ENABLED
+#define HOPPER_ENABLED 0
+#endif
+
+#if HOPPER_ENABLED && ESP32_MOTORS
+#error "HC-SR04 занимает пины 18/19 правого BTS7960: поставь ESP32_MOTORS 0 (моторы на Control Hub) или HOPPER_ENABLED 0"
+#endif
 
 // ---- Моторы гребных колёс ----
 // Поворот делается разной скоростью колёс (её считает Raspberry Pi), ESP32 плавно доводит каждое колесо до цели.
@@ -68,6 +98,25 @@ const float PH_DIVIDER = 1.5;      // делитель 10к (сверху) / 20�
 const float PH_V7 = 2.50;          // напряжение модуля в буферном растворе pH 7 (команда ? покажет "ph_v")
 const float PH_V4 = 3.05;          // напряжение модуля в буферном растворе pH 4
 
+// ---- Влажность воздуха: 3× DHT11 (внутри корпуса / снаружи — как решите) ----
+const bool DHT_ENABLED[3] = {true, true, true};  // датчик не подключён — false (иначе в E будет nan, это не страшно)
+const unsigned long DHT_STEP_MS = 700;   // датчики опрашиваются по очереди: каждый раз в 2,1 с (DHT11 — не чаще 1 с)
+
+// ---- Газ: 2× MQ (питание 5 В, выход AO через делитель 10 кОм сверху / 20 кОм снизу) ----
+const bool  GAS_ENABLED[2] = {true, true};
+const float GAS_DIVIDER    = 1.5;        // (10+20)/20: на пине 0..3,33 В, в E — напряжение самого датчика 0..5 В
+// MQ нужно прогреться 1–3 минуты после включения: первые значения завышены — это нормально.
+
+// ---- Water sensor: 3 шт. (питание 3,3 В, выход S прямо на вход — без делителя) ----
+const bool WATER_ENABLED[3] = {true, true, true};
+
+// ---- Местная тревога: мигалка + зуммер через MOSFET (команда A,1 / A,0) ----
+const unsigned long ALARM_PULSE_MS = 0;  // 0 = выход горит постоянно; 500 = пищит/мигает 0,5 с вкл / 0,5 с выкл
+
+// ---- Бункер HC-SR04 (только HOPPER_ENABLED 1) ----
+const float HOPPER_EMPTY_CM = 30.0;      // расстояние от датчика до дна пустого бункера
+const float HOPPER_FULL_CM  = 5.0;       // расстояние, когда бункер полный
+
 // ---- Аккумулятор ----
 const float VBAT_DIVIDER = 5.7;    // делитель 47к (сверху) / 10к (снизу): (47+10)/10
 const float VBAT_CAL     = 1.00;   // поправка: (вольтметр) / (что показывает ESP32)
@@ -88,8 +137,20 @@ const int PIN_DS18B20  = 33;       // DS18B20 DATA (резистор 4,7 кОм 
 const int PIN_PH       = 35;       // pH через делитель (только вход)
 const int PIN_VBAT     = 36;       // напряжение АКБ через делитель (VP, только вход)
 const int PIN_LED      = 2;        // встроенный светодиод
+// новые датчики (не пересекаются с пинами выше)
+const int PIN_DHT[3]   = {14, 15, 0};   // DHT11 DATA (модуль с резистором 10 кОм к 3,3 В). GPIO0 — кнопка BOOT, см. README
+const int PIN_GAS1     = 32;       // MQ №1 через делитель (ADC1)
+const int PIN_WATER1   = 39;       // water sensor №1 (VN, ADC1, только вход)
+const int PIN_ALARM    = 12;       // MOSFET мигалки и зуммера. ОБЯЗАТЕЛЬНО 10 кОм затвор–GND: при включении пин 12 должен быть LOW
+const int PIN_SDA      = 21;       // I2C ADS1115
+const int PIN_SCL      = 5;
+const int PIN_HOPPER_TRIG = 18;    // HC-SR04 (только ESP32_MOTORS 0)
+const int PIN_HOPPER_ECHO = 19;    // ECHO 5 В -> делитель 1 кОм сверху / 2 кОм снизу -> пин 19
+const uint8_t ADS_ADDR = 0x48;     // ADDR модуля -> GND
+// каналы ADS1115: A0 = газ 2, A1 = вода 2, A2 = вода 3, A3 = свободен
 
 const unsigned long TELEMETRY_MS   = 1000;
+const unsigned long SENSORS_OFFSET_MS = 500;   // строка E — между строками T: ESP32 "подаёт голос" каждые 0,5 с
 const unsigned long GPS_TIMEOUT_MS = 5000;  // GPS молчит дольше — координаты = nan
 
 // =====================================================================
@@ -132,7 +193,7 @@ bool conveyorOn = false;
 int conveyorOut = 0, lightPct = 0;
 bool failsafe = true, leakLatched = false, lowBatLatched = false;
 unsigned long lastCmdMs = 0, lastRampMs = 0, lastTelemetryMs = 0, lastLedMs = 0;
-bool ledState = false;
+bool ledState = false, sensorsPending = false;
 String serialBuf;
 
 // ---------- моторы (BTS7960: RPWM = вперёд, LPWM = назад) ----------
@@ -143,6 +204,7 @@ int powerToDuty(int a) {
 }
 
 void motorWrite(int side, int p) {   // side 0 = левый, 1 = правый; p = -100..100
+  if (!ESP32_MOTORS) return;         // моторы на Control Hub — пины BTS7960 не трогаем
   int rp = side == 0 ? PIN_L_RPWM : PIN_R_RPWM, lp = side == 0 ? PIN_L_LPWM : PIN_R_LPWM;
   int rc = side == 0 ? CH_L_R : CH_R_R,          lc = side == 0 ? CH_L_L : CH_R_L;
   int duty = powerToDuty(abs(p));
@@ -157,6 +219,7 @@ void applyMotors() {
 }
 
 void driversEnable(bool on) {
+  if (!ESP32_MOTORS) on = false;
   digitalWrite(PIN_L_EN, on ? HIGH : LOW);
   digitalWrite(PIN_R_EN, on ? HIGH : LOW);
 }
@@ -399,6 +462,159 @@ void adcPoll(unsigned long now) {
 
 float vbatReport() { return (!isnan(vbat) && vbat >= VBAT_PRESENT) ? vbat : NAN; }
 
+// ---------- DHT11: свой маленький код (без библиотек) ----------
+// Старт: тянем линию вниз 20 мс (без ожидания в loop), затем ~5 мс читаем 40 бит с отключёнными прерываниями.
+float humidity[3] = {NAN, NAN, NAN};
+uint8_t dhtFails[3] = {0, 0, 0};
+int dhtIdx = 0;
+bool dhtStarting = false;
+unsigned long dhtT0 = 0, dhtLastMs = 0;
+portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
+
+// ждать уровень level не дольше timeoutUs; вернуть сколько ждали (мкс) или -1
+static int dhtWait(gpio_num_t pin, int level, int timeoutUs) {
+  int64_t t0 = esp_timer_get_time();
+  while (gpio_get_level(pin) != level) {
+    if (esp_timer_get_time() - t0 > timeoutUs) return -1;
+  }
+  return (int)(esp_timer_get_time() - t0);
+}
+
+bool dhtReadBits(int pinNum, float& hum) {
+  gpio_num_t pin = (gpio_num_t)pinNum;
+  uint8_t d[5] = {0, 0, 0, 0, 0};
+  bool ok = true;
+  pinMode(pinNum, INPUT_PULLUP);           // отпускаем линию: датчик отвечает
+  portENTER_CRITICAL(&dhtMux);
+  if (dhtWait(pin, 0, 100) < 0 || dhtWait(pin, 1, 100) < 0 || dhtWait(pin, 0, 100) < 0) ok = false;
+  for (int i = 0; ok && i < 40; i++) {
+    if (dhtWait(pin, 1, 80) < 0) { ok = false; break; }     // 50 мкс низкий уровень перед каждым битом
+    int high = dhtWait(pin, 0, 100);                         // 26–28 мкс = 0, 70 мкс = 1
+    if (high < 0) { ok = false; break; }
+    if (high > 40) d[i / 8] |= (uint8_t)(0x80 >> (i % 8));
+  }
+  portEXIT_CRITICAL(&dhtMux);
+  if (!ok || (uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;
+  float h = d[0] + d[1] * 0.1f;
+  if (h < 0 || h > 100) return false;
+  hum = h;
+  return true;
+}
+
+void dhtPoll(unsigned long now) {
+  if (!dhtStarting && now - dhtLastMs >= DHT_STEP_MS) {
+    dhtLastMs = now;
+    for (int k = 0; k < 3 && !DHT_ENABLED[dhtIdx]; k++) dhtIdx = (dhtIdx + 1) % 3;
+    if (!DHT_ENABLED[dhtIdx]) return;
+    pinMode(PIN_DHT[dhtIdx], OUTPUT);
+    digitalWrite(PIN_DHT[dhtIdx], LOW);    // сигнал "старт" (DHT11 нужно >= 18 мс)
+    dhtStarting = true;
+    dhtT0 = now;
+  }
+  if (dhtStarting && now - dhtT0 >= 20) {
+    dhtStarting = false;
+    float h;
+    if (dhtReadBits(PIN_DHT[dhtIdx], h)) { humidity[dhtIdx] = h; dhtFails[dhtIdx] = 0; }
+    else if (++dhtFails[dhtIdx] >= 3) humidity[dhtIdx] = NAN;   // 3 ошибки подряд — датчика нет
+    pinMode(PIN_DHT[dhtIdx], INPUT_PULLUP);
+    dhtIdx = (dhtIdx + 1) % 3;
+  }
+}
+
+// ---------- ADS1115 (I2C): свой маленький код поверх Wire ----------
+float adsVolts[4] = {NAN, NAN, NAN, NAN};
+bool adsFound = false, adsBusy = false, adsWarned = false;
+int adsCh = 0;
+unsigned long adsT0 = 0, adsNextMs = 0;
+
+bool adsWrite(uint8_t reg, uint16_t v) {
+  Wire.beginTransmission(ADS_ADDR);
+  Wire.write(reg);
+  Wire.write((uint8_t)(v >> 8));
+  Wire.write((uint8_t)(v & 0xFF));
+  return Wire.endTransmission() == 0;
+}
+
+bool adsRead(uint8_t reg, int16_t& out) {
+  Wire.beginTransmission(ADS_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission() != 0) return false;
+  if (Wire.requestFrom((int)ADS_ADDR, 2) != 2) return false;
+  uint8_t hi = Wire.read(), lo = Wire.read();
+  out = (int16_t)((hi << 8) | lo);
+  return true;
+}
+
+void adsPoll(unsigned long now) {
+  if (!ADS_ENABLED) return;
+  if (!adsBusy && (long)(now - adsNextMs) >= 0) {
+    adsNextMs = now + 50;
+    // однократное измерение: OS=1, вход AINx против GND, ±4,096 В, 128 изм./с, компаратор выключен
+    uint16_t cfg = 0x8000 | ((uint16_t)(4 + adsCh) << 12) | (1 << 9) | (1 << 8) | (4 << 5) | 0x03;
+    adsFound = adsWrite(0x01, cfg);
+    if (adsFound) { adsBusy = true; adsT0 = now; adsWarned = false; }
+    else {
+      for (int i = 0; i < 4; i++) adsVolts[i] = NAN;
+      if (!adsWarned) { adsWarned = true; Serial.println("# ADS1115 не отвечает (проверь SDA 21, SCL 5, питание 3,3 В, ADDR -> GND)"); }
+      adsNextMs = now + 2000;   // повтор не чаще раза в 2 с
+    }
+  }
+  if (adsBusy && now - adsT0 >= 10) {   // измерение длится ~8 мс
+    adsBusy = false;
+    int16_t raw;
+    adsVolts[adsCh] = adsRead(0x00, raw) ? max(0, (int)raw) * 4.096f / 32768.0f : NAN;
+    adsCh = (adsCh + 1) % 4;
+  }
+}
+
+// ---------- газ и water sensor ----------
+float gasV[2] = {NAN, NAN}, waterV[3] = {NAN, NAN, NAN};
+unsigned long lastAnalogMs = 0;
+
+float readPinVolts(int pin) {
+  uint32_t mv = 0;
+  for (int i = 0; i < 8; i++) mv += analogReadMilliVolts(pin);
+  return mv / 8.0f / 1000.0f;
+}
+
+void analogSensorsPoll(unsigned long now) {
+  if (now - lastAnalogMs < 250) return;
+  lastAnalogMs = now;
+  gasV[0]   = GAS_ENABLED[0]   ? readPinVolts(PIN_GAS1) * GAS_DIVIDER : NAN;
+  waterV[0] = WATER_ENABLED[0] ? readPinVolts(PIN_WATER1) : NAN;
+  gasV[1]   = (ADS_ENABLED && GAS_ENABLED[1])   ? adsVolts[0] * GAS_DIVIDER : NAN;
+  waterV[1] = (ADS_ENABLED && WATER_ENABLED[1]) ? adsVolts[1] : NAN;
+  waterV[2] = (ADS_ENABLED && WATER_ENABLED[2]) ? adsVolts[2] : NAN;
+}
+
+// ---------- бункер HC-SR04 ----------
+float hopperCm = NAN, hopperPct = NAN;
+unsigned long lastHopperMs = 0;
+
+void hopperPoll(unsigned long now) {
+  if (!HOPPER_ENABLED || now - lastHopperMs < 500) return;
+  lastHopperMs = now;
+  digitalWrite(PIN_HOPPER_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_HOPPER_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_HOPPER_TRIG, LOW);
+  unsigned long us = pulseIn(PIN_HOPPER_ECHO, HIGH, 25000);   // не дольше 25 мс (~4 м)
+  if (us == 0) { hopperCm = hopperPct = NAN; return; }
+  float cm = us / 58.0f;
+  hopperCm = isnan(hopperCm) ? cm : hopperCm * 0.7f + cm * 0.3f;
+  float pct = (HOPPER_EMPTY_CM - hopperCm) * 100.0f / (HOPPER_EMPTY_CM - HOPPER_FULL_CM);
+  hopperPct = constrain(pct, 0.0f, 100.0f);
+}
+
+// ---------- местная тревога ----------
+bool alarmOn = false;
+
+void alarmUpdate(unsigned long now) {
+  bool level = alarmOn && (ALARM_PULSE_MS == 0 || (now / ALARM_PULSE_MS) % 2 == 0);
+  digitalWrite(PIN_ALARM, level ? HIGH : LOW);
+}
+
 // ---------- команды ----------
 bool parseIntStrict(String s, int& out) {
   s.trim();
@@ -415,6 +631,11 @@ void printDiag() {
                 "L=%d R=%d conv=%d light=%d failsafe=%d leak=%d lowbat=%d\n",
                 leakRaw, LEAK_THRESHOLD, vbat, phVolts, waterTemp, nmeaLines, gpsHasFix(),
                 outL, outR, conveyorOut, lightPct, failsafe, leakLatched, lowBatLatched);
+  Serial.printf("# diag: hum=%.0f/%.0f/%.0f gas_v=%.2f/%.2f water_v=%.2f/%.2f/%.2f ads=%d(%s) "
+                "hopper=%.1fcm %.0f%% alarm=%d motors_on_esp32=%d\n",
+                humidity[0], humidity[1], humidity[2], gasV[0], gasV[1], waterV[0], waterV[1], waterV[2],
+                ADS_ENABLED, ADS_ENABLED ? (adsFound ? "есть" : "НЕТ") : "выкл", hopperCm, hopperPct, alarmOn,
+                ESP32_MOTORS);
 }
 
 bool handleLine(String line) {
@@ -436,6 +657,11 @@ bool handleLine(String line) {
   } else if (kind == "L" && c1 > 0) {
     if (!parseIntStrict(line.substring(c1 + 1), a) || a < 0 || a > 100) return false;
     lightPct = a;
+  } else if (kind == "A" && c1 > 0) {
+    if (!parseIntStrict(line.substring(c1 + 1), a) || (a != 0 && a != 1)) return false;
+    if (alarmOn != (a == 1)) Serial.println(a == 1 ? "# ТРЕВОГА: мигалка и зуммер ВКЛ" : "# тревога выкл");
+    alarmOn = a == 1;
+    alarmUpdate(millis());
   } else if (kind == "S" && c1 < 0) {
     targetL = targetR = outL = outR = 0;   // стоп — сразу, без плавного торможения
     applyMotors();
@@ -459,6 +685,12 @@ void sendTelemetry() {
   if (lowBatLatched) Serial.println("LOWBAT");
 }
 
+void sendSensors() {
+  Serial.printf("E,%.0f,%.0f,%.0f,%.2f,%.2f,%.2f,%.2f,%.2f\n", humidity[0], humidity[1], humidity[2],
+                gasV[0], gasV[1], waterV[0], waterV[1], waterV[2]);
+  if (HOPPER_ENABLED) Serial.printf("B,%.0f,%.1f\n", hopperPct, hopperCm);
+}
+
 // ---------- setup / loop ----------
 void setup() {
   // драйверы выключены, пока ШИМ не настроен
@@ -471,12 +703,27 @@ void setup() {
   pinMode(PIN_LEAK, INPUT);
   pinMode(PIN_DS18B20, OUTPUT_OPEN_DRAIN);
   digitalWrite(PIN_DS18B20, HIGH);
+  pinMode(PIN_ALARM, OUTPUT);
+  digitalWrite(PIN_ALARM, LOW);
+  for (int i = 0; i < 3; i++) pinMode(PIN_DHT[i], INPUT_PULLUP);
+  pinMode(PIN_GAS1, INPUT);
+  pinMode(PIN_WATER1, INPUT);
   analogSetAttenuation(ADC_11db);          // диапазон 0..~3,1 В
+#if ADS_ENABLED
+  Wire.begin(PIN_SDA, PIN_SCL, 100000);
+#endif
+#if HOPPER_ENABLED
+  pinMode(PIN_HOPPER_TRIG, OUTPUT);
+  digitalWrite(PIN_HOPPER_TRIG, LOW);
+  pinMode(PIN_HOPPER_ECHO, INPUT);
+#endif
 
+#if ESP32_MOTORS
   pwmSetup(PIN_L_RPWM, CH_L_R, PWM_MOTOR_FREQ);
   pwmSetup(PIN_L_LPWM, CH_L_L, PWM_MOTOR_FREQ);
   pwmSetup(PIN_R_RPWM, CH_R_R, PWM_MOTOR_FREQ);
   pwmSetup(PIN_R_LPWM, CH_R_L, PWM_MOTOR_FREQ);
+#endif
   pwmSetup(PIN_CONVEYOR, CH_CONV, PWM_AUX_FREQ);
   pwmSetup(PIN_LIGHT, CH_LIGHT, PWM_AUX_FREQ);
   applyMotors();
@@ -487,9 +734,11 @@ void setup() {
   Serial.begin(115200);
   Serial2.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
   delay(100);
-  Serial.println("# === CaspianGuard ESP32 (BTS7960) ===");
+  Serial.println("# === CaspianGuard ESP32 ===");
   Serial.printf("# протечка: %s, DS18B20: %s, pH: %s\n", LEAK_ENABLED ? "вкл" : "ВЫКЛ",
                 TEMP_ENABLED ? "вкл" : "ВЫКЛ", PH_ENABLED ? "вкл" : "выкл");
+  Serial.printf("# моторы на ESP32 (BTS7960): %s, ADS1115: %s, бункер HC-SR04: %s\n",
+                ESP32_MOTORS ? "да" : "нет (Control Hub)", ADS_ENABLED ? "вкл" : "выкл", HOPPER_ENABLED ? "вкл" : "выкл");
   Serial.println("# жду команды от Raspberry Pi...");
   lastCmdMs = millis();
 }
@@ -509,6 +758,11 @@ void loop() {
   leakPoll(now);
   tempPoll(now);
   adcPoll(now);
+  dhtPoll(now);
+  adsPoll(now);
+  analogSensorsPoll(now);
+  hopperPoll(now);
+  alarmUpdate(now);
 
   // 3. FAILSAFE
   if (!failsafe && now - lastCmdMs > FAILSAFE_MS) {
@@ -530,10 +784,15 @@ void loop() {
     pwmWrite(PIN_LIGHT, CH_LIGHT, lightPct);
   }
 
-  // 5. телеметрия
+  // 5. телеметрия: T, через 0,5 с — E (Pi считает ESP32 пропавшей, если она молчит дольше 1 с)
   if (now - lastTelemetryMs >= TELEMETRY_MS) {
     lastTelemetryMs = now;
+    sensorsPending = true;
     sendTelemetry();
+  }
+  if (sensorsPending && now - lastTelemetryMs >= SENSORS_OFFSET_MS) {
+    sensorsPending = false;
+    sendSensors();
   }
 
   // 6. светодиод: часто мигает = протечка/аккумулятор, горит = команды идут, редко мигает = жду команд

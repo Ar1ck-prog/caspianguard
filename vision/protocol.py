@@ -1,14 +1,15 @@
 """Текстовый протокол "мозг (Raspberry Pi / ПК) <-> ESP32 / REV Control Hub". Одна строка = одно сообщение, '\\n'.
 
 Основная схема — два канала (vision/motor_link.py):
-    Pi -> Control Hub (UDP 4210):  M, C, S          хаб -> Pi: T,nan,nan,0,nan,nan,<АКБ хаба> раз в 0,5 с
-    Pi -> ESP32 (USB Serial):      L                ESP32 -> Pi: T, LEAK, LOWBAT (датчики)
-Старый режим — всё через одну ESP32 (или один UDP-адрес): M, C, L, S.
+    Pi -> Control Hub (UDP 4210):  M, C, A, S       хаб -> Pi: T,nan,nan,0,nan,nan,<АКБ хаба> раз в 0,5 с
+    Pi -> ESP32 (USB Serial):      L, A             ESP32 -> Pi: T, E, B, LEAK, LOWBAT (датчики)
+Старый режим — всё через одну ESP32 (или один UDP-адрес): M, C, L, A, S.
 
 Мозг -> ESP32:
     M,<лев>,<прав>   моторы, мощность -100..100 (минус = назад)     пример: M,60,-40
     C,<0|1>          конвейер выкл/вкл                               пример: C,1
     L,<0..100>       яркость подводного света, %                     пример: L,70
+    A,<0|1>          тревога "человек в воде": ESP32 — мигалка и зуммер, хаб — красный светодиод и вибрация геймпада
     S                стоп: моторы 0 сразу, конвейер выкл
 
 ESP32 -> мозг:
@@ -34,7 +35,7 @@ class Command:
     left: int = 0          # -100..100
     right: int = 0         # -100..100
     collector: bool = False
-    alarm: bool = False    # тревога "человек в воде" — для окна отладки, событий и логов (на ESP32 не отправляется)
+    alarm: bool = False    # тревога "человек в воде": команда A (мигалка и зуммер на ESP32, светодиод хаба)
     state: str = "IDLE"
     reason: str = ""
     light: int = 0         # подводный свет 0..100
@@ -46,9 +47,9 @@ class Command:
 
 
 # Какие строки уходят в какой канал:
-#   all    — старый режим "всё через одну ESP32" (или один UDP): M, C, L
-#   motors — REV Control Hub: моторы движения и конвейер (M, C)
-#   aux    — ESP32 в режиме двух каналов: подводный свет (L)
+#   all    — старый режим "всё через одну ESP32" (или один UDP): M, C, L, A
+#   motors — REV Control Hub: моторы движения и конвейер (M, C) + тревога (A: красный светодиод хаба)
+#   aux    — ESP32 в режиме двух каналов: подводный свет (L) + тревога (A: мигалка и зуммер)
 PARTS = ("all", "motors", "aux")
 
 
@@ -60,6 +61,7 @@ def encode(cmd: Command, parts: str = "all") -> bytes:
         lines += [f"M,{c.left},{c.right}", f"C,{int(c.collector)}"]
     if parts in ("all", "aux"):
         lines.append(f"L,{c.light}")
+    lines.append(f"A,{int(c.alarm)}")
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
@@ -99,6 +101,8 @@ def parse_line(line: str) -> dict | None:
                     "right": max(-100, min(100, _int(parts[2])))}
         if kind == "C" and len(parts) == 2 and parts[1].strip() in ("0", "1"):
             return {"type": "C", "on": parts[1].strip() == "1"}
+        if kind == "A" and len(parts) == 2 and parts[1].strip() in ("0", "1"):
+            return {"type": "A", "on": parts[1].strip() == "1"}
         if kind == "L" and len(parts) == 2:
             v = _int(parts[1])
             return {"type": "L", "level": v} if 0 <= v <= 100 else None

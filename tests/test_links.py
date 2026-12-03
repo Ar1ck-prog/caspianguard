@@ -59,9 +59,10 @@ def boat():
 # ----------------------------------------------------------------------------- протокол
 def test_encode_parts_split_between_hub_and_esp32():
     c = Command(50, -20, True, light=70)
-    assert encode(c) == b"M,50,-20\nC,1\nL,70\n"           # старый режим — всё одной ESP32
-    assert encode(c, "motors") == b"M,50,-20\nC,1\n"       # хаб: моторы движения и конвейер
-    assert encode(c, "aux") == b"L,70\n"                   # ESP32: свет
+    assert encode(c) == b"M,50,-20\nC,1\nL,70\nA,0\n"      # старый режим — всё одной ESP32
+    assert encode(c, "motors") == b"M,50,-20\nC,1\nA,0\n"  # хаб: моторы движения, конвейер, тревога
+    assert encode(c, "aux") == b"L,70\nA,0\n"              # ESP32: свет, мигалка и зуммер
+    assert encode(Command(alarm=True), "aux").endswith(b"A,1\n")
 
 
 def test_parse_sensor_lines():
@@ -180,3 +181,14 @@ def test_dry_run_never_gates():
     link = make_links(cfg_copy(), legacy="dry")
     assert isinstance(link, BoatLink) and isinstance(link.motor, DryRunMotorLink) and not link.gate
     assert link.send(Command(30, 30), force=True)    # "отправилось" (в никуда), без стопа
+
+
+def test_alarm_reaches_esp32_and_hub_even_without_hub(boat):
+    link, hub, esp = boat
+    assert wait_until(link, lambda: link.link_ok)
+    run(link, Command(0, 0, alarm=True), 0.3)
+    assert esp.dev.alarm and hub.dev.alarm            # мигалка/зуммер на ESP32 и красный светодиод хаба
+    hub.silent = True                                 # хаб пропал — тревога на ESP32 всё равно работает
+    assert wait_until(link, lambda: not link.link_ok, timeout=2.5, cmd=Command(0, 0, alarm=True))
+    run(link, Command(0, 0, alarm=False), 0.3)
+    assert not esp.dev.alarm

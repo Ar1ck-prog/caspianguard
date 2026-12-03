@@ -28,11 +28,13 @@ def det(name, x1, y1, x2, y2, conf=0.8, tid=1, cam="front"):
 # ----------------------------------------------------------------------------- протокол
 def test_protocol_roundtrip_and_clamp():
     data = encode(Command(150, -40, True, False, light=130)).decode()
-    assert data == "M,100,-40\nC,1\nL,100\n"
+    assert data == "M,100,-40\nC,1\nL,100\nA,0\n"
     msgs = [parse_line(x) for x in data.splitlines()]
     assert msgs[0] == {"type": "M", "left": 100, "right": -40}
     assert msgs[1] == {"type": "C", "on": True}
     assert msgs[2] == {"type": "L", "level": 100}
+    assert msgs[3] == {"type": "A", "on": False}
+    assert parse_line("A,1") == {"type": "A", "on": True} and parse_line("A,2") is None
     assert parse_line("S") == {"type": "S"}
     for bad in ["", "M,L60,R40", "M,60", "C,2", "L,101", "X,1", "M,xx,1", "# комментарий ESP32"]:
         assert parse_line(bad) is None, bad
