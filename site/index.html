@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1a23">
+<title>CaspianGuard — панель лодки</title>
+<!--
+  Панель лодки CaspianGuard: статическая страница, сборка не нужна.
+  Открыть: двойной щелчок по файлу site/index.html (или выложить папку site/ на любой хостинг, например GitHub Pages).
+  Демо без лодки и без интернета к базе: index.html?demo=1   Другая лодка: index.html?boat=caspianguard-2
+  Данные читаются ПУБЛИЧНЫМ ключом (sb_publishable_...): RLS разрешает ему только чтение.
+  Секретный ключ сюда не вставлять никогда.
+  Нужны таблицы из supabase/migrations/0001, 0002 и 0003.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  :root {
+    --sea-deep: #0d1a23;     /* фон: глубокая вода */
+    --sea: #142636;          /* панели */
+    --sea-line: #24415a;     /* границы */
+    --foam: #e8f0f4;         /* основной текст */
+    --mist: #93a9b8;         /* второстепенный текст */
+    --buoy: #ffb547;         /* лодка и маршрут — цвет буя */
+    --trash: #3dd6c6;        /* мусор на карте */
+    --ok: #5ad48f;
+    --warn: #f5a524;
+    --danger: #ff5a52;
+    --r-lg: 18px;
+    --r-sm: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--sea-deep); color: var(--foam); }
+  body {
+    font-family: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px; line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  a { color: var(--buoy); }
+  :focus-visible { outline: 3px solid var(--buoy); outline-offset: 2px; }
+
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 14px 14px 32px; }
+
+  /* ---------- верх: имя лодки, связь, режим ---------- */
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 12px; }
+  .boat-name { font-size: 15px; font-weight: 600; color: var(--mist); margin: 0; letter-spacing: .01em; }
+  .boat-name b { color: var(--foam); font-weight: 700; }
+  .demo-tag { font-size: 13px; color: var(--sea-deep); background: var(--buoy); border-radius: 6px; padding: 2px 8px; font-weight: 600; }
+
+  .pulse {
+    display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 14px;
+    padding: 16px 18px; border-radius: var(--r-lg); background: var(--sea); border: 1px solid var(--sea-line);
+    margin-bottom: 12px;
+  }
+  .pulse .dot { width: 18px; height: 18px; border-radius: 50%; background: var(--mist); grid-row: span 2; }
+  .pulse.online .dot { background: var(--ok); box-shadow: 0 0 0 0 rgba(90, 212, 143, .6); animation: beat 2s infinite; }
+  .pulse.offline .dot { background: var(--danger); }
+  .pulse .state { font-size: clamp(24px, 6vw, 34px); font-weight: 700; line-height: 1.1; }
+  .pulse .sub { color: var(--mist); font-size: 15px; }
+  .pulse .mode { grid-column: 1 / -1; margin-top: 8px; font-size: 18px; font-weight: 600; }
+  @keyframes beat { 0% { box-shadow: 0 0 0 0 rgba(90, 212, 143, .55); } 70% { box-shadow: 0 0 0 14px rgba(90, 212, 143, 0); } 100% { box-shadow: 0 0 0 0 rgba(90, 212, 143, 0); } }
+  @media (prefers-reduced-motion: reduce) { .pulse.online .dot { animation: none; } }
+
+  .alerts { display: grid; gap: 8px; margin-bottom: 12px; }
+  .alert {
+    display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--r-sm);
+    font-weight: 600; font-size: 17px; border: 2px solid currentColor;
+  }
+  .alert.danger { color: var(--danger); background: rgba(255, 90, 82, .1); }
+  .alert.warn { color: var(--warn); background: rgba(245, 165, 36, .08); }
+  .alert.info { color: var(--mist); background: transparent; border-width: 1px; font-weight: 500; font-size: 15px; }
+  .alert .ico { font-size: 22px; line-height: 1; }
+  .alert span { color: var(--foam); font-weight: 500; display: block; font-size: 15px; }
+  .alert.info span { color: var(--mist); }
+
+  /* ---------- раскладка: карта + показания ---------- */
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  @media (min-width: 960px) {
+    .layout { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
+    .map-col { position: sticky; top: 12px; }
+  }
+
+  .map-box { border-radius: var(--r-lg); overflow: hidden; border: 1px solid var(--sea-line); background: var(--sea); }
+  #map { height: 46vh; min-height: 300px; }
+  @media (min-width: 960px) { #map { height: calc(100vh - 230px); min-height: 460px; } }
+  .map-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; color: var(--mist); }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  .legend .route i { border-radius: 2px; height: 4px; width: 18px; vertical-align: 3px; background: var(--buoy); }
+
+  .range { display: inline-flex; border: 1px solid var(--sea-line); border-radius: 999px; overflow: hidden; }
+  .range button {
+    font: inherit; font-size: 14px; color: var(--mist); background: none; border: 0; padding: 7px 13px; cursor: pointer;
+    min-height: 36px;
+  }
+  .range button[aria-pressed="true"] { background: var(--buoy); color: var(--sea-deep); font-weight: 600; }
+
+  /* ---------- показания ---------- */
+  .readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tile { background: var(--sea); border: 1px solid var(--sea-line); border-radius: var(--r-sm); padding: 12px 14px; min-width: 0; }
+  .tile h3 { margin: 0 0 4px; font-size: 14px; font-weight: 500; color: var(--mist); }
+  .tile .v { font-size: clamp(30px, 8vw, 40px); font-weight: 700; line-height: 1.05; white-space: nowrap; }
+  .tile .v small { font-size: .5em; font-weight: 500; color: var(--mist); margin-left: 3px; }
+  .tile .note { font-size: 13px; color: var(--mist); margin-top: 4px; }
+  .tile.wide { grid-column: 1 / -1; }
+  .tile.bad { border-color: var(--danger); }
+  .tile.bad .v { color: var(--danger); }
+  .tile.low .v { color: var(--warn); }
+  .tile.good .v { color: var(--ok); }
+  .stale .v { color: var(--mist) !important; }
+  .pair { display: flex; gap: 18px; flex-wrap: wrap; }
+  .pair > div { min-width: 0; }
+  .pair .v { font-size: clamp(26px, 7vw, 34px); }
+  .pair .lbl { font-size: 13px; color: var(--mist); }
+
+  .bar { height: 10px; border-radius: 5px; background: var(--sea-deep); overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; background: var(--buoy); border-radius: 5px; }
+
+  /* собрано */
+  .collected { background: var(--sea); border: 1px solid var(--sea-line); border-radius: var(--r-lg); padding: 16px 18px; margin-bottom: 10px; }
+  .collected .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .collected .total { font-size: clamp(54px, 15vw, 76px); font-weight: 700; line-height: 1; color: var(--buoy); }
+  .collected .what { font-size: 17px; font-weight: 600; }
+  .collected .what span { display: block; font-size: 13px; color: var(--mist); font-weight: 400; }
+  .classes { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 9px; }
+  .classes li { display: grid; grid-template-columns: 9.5em 1fr 2.6em; align-items: center; gap: 10px; font-size: 15px; }
+  .classes .track { height: 12px; border-radius: 6px; background: var(--sea-deep); overflow: hidden; }
+  .classes .fill { height: 100%; border-radius: 0 6px 6px 0; background: var(--trash); min-width: 3px; }
+  .classes .n { text-align: right; font-weight: 700; }
+  .empty { color: var(--mist); font-size: 15px; margin: 10px 0 0; }
+
+  footer { margin-top: 18px; color: var(--mist); font-size: 13px; }
+
+  /* Leaflet в тёмной теме */
+  .leaflet-container { background: #0b1620; font: inherit; }
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--sea); color: var(--foam); }
+  .leaflet-popup-content { margin: 12px 14px; font-size: 14px; }
+  .leaflet-popup-content img { display: block; margin-top: 8px; max-width: 180px; border-radius: 6px; }
+  .leaflet-control-attribution { background: rgba(13, 26, 35, .8) !important; color: var(--mist) !important; }
+  .leaflet-control-attribution a { color: var(--mist) !important; }
+  .boat-marker { width: 22px; height: 22px; border-radius: 50%; background: var(--buoy); border: 3px solid var(--sea-deep);
+                 box-shadow: 0 0 0 2px var(--buoy); }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1 class="boat-name">CaspianGuard, лодка <b id="boatId">—</b></h1>
+    <span class="demo-tag" id="demoTag" hidden>Демо: данные выдуманы</span>
+  </header>
+
+  <section class="pulse" id="pulse" aria-live="polite">
+    <div class="dot" aria-hidden="true"></div>
+    <div class="state" id="linkState">Подключаюсь к базе…</div>
+    <div class="sub" id="linkSub">&nbsp;</div>
+    <div class="mode" id="mode" hidden></div>
+  </section>
+
+  <div class="alerts" id="alerts" aria-live="assertive"></div>
+
+  <div class="layout">
+    <div class="map-col">
+      <div class="map-box">
+        <div id="map" role="region" aria-label="Карта: маршрут лодки, мусор и тревоги"></div>
+        <div class="map-bar">
+          <div class="legend">
+            <span class="route"><i></i>маршрут</span>
+            <span><i style="background: var(--buoy)"></i>лодка сейчас</span>
+            <span><i style="background: var(--trash)"></i>мусор</span>
+            <span><i style="background: var(--danger)"></i>человек в воде</span>
+          </div>
+          <div class="range" role="group" aria-label="За какое время показывать">
+            <button type="button" data-hours="6" aria-pressed="false">6 ч</button>
+            <button type="button" data-hours="24" aria-pressed="true">Сутки</button>
+            <button type="button" data-hours="168" aria-pressed="false">Неделя</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <section class="collected" aria-labelledby="collectedTitle">
+        <div class="head">
+          <div class="total" id="collectedTotal">—</div>
+          <div class="what" id="collectedTitle">собрано мусора
+            <span>лодка подплыла и включила конвейер</span></div>
+        </div>
+        <ul class="classes" id="classes"></ul>
+        <p class="empty" id="classesEmpty" hidden>Пока ничего не собрано.</p>
+      </section>
+
+      <section class="readings" aria-label="Показания датчиков" id="readings">
+        <div class="tile" id="tTemp"><h3>Вода</h3><div class="v">—</div></div>
+        <div class="tile" id="tPh"><h3>pH воды</h3><div class="v">—</div></div>
+        <div class="tile" id="tBat"><h3>Аккумулятор</h3><div class="v">—</div></div>
+        <div class="tile" id="tHum"><h3>Влажность воздуха</h3><div class="v">—</div></div>
+        <div class="tile wide" id="tLeak"><h3>Протечка</h3><div class="v">—</div><div class="note"></div></div>
+        <div class="tile wide" id="tGas"><h3>Газ, датчики MQ</h3>
+          <div class="pair">
+            <div><div class="v" data-k="gas1">—</div><div class="lbl">датчик 1</div></div>
+            <div><div class="v" data-k="gas2">—</div><div class="lbl">датчик 2</div></div>
+          </div>
+          <div class="note">Напряжение на выходе датчика: чем больше, тем больше газа. Первые минуты после включения MQ греется и завышает.</div>
+        </div>
+        <div class="tile wide" id="tHopper" hidden><h3>Бункер</h3><div class="v">—</div><div class="bar"><div style="width: 0"></div></div></div>
+        <div class="tile wide" id="tFresh"><h3>Последние данные с лодки</h3><div class="note" id="freshNote">—</div></div>
+      </section>
+    </div>
+  </div>
+
+  <footer>
+    Пульс лодки приходит раз в 10 секунд, датчики — раз в 10 секунд. Нет пульса дольше 30 секунд — «нет связи».
+    Страница обновляется сама.
+  </footer>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script type="module">
+// ======================================================================== настройки
+const SUPABASE_URL = "https://tefhozczhcdtorjprrtj.supabase.co";
+const SUPABASE_KEY = "sb_publishable_KJEB5k3P2w7tOW2e_nVNAg_2kdQWXij";   // ПУБЛИЧНЫЙ ключ: только чтение (RLS)
+const params = new URLSearchParams(location.search);
+const BOAT_ID = params.get("boat") || "caspianguard-1";
+const DEMO = params.has("demo");
+const OFFLINE_AFTER_S = 30;          // нет пульса дольше — "нет связи"
+const STALE_AFTER_S = 60;            // показания старше — серые, с временем
+const VBAT_LOW = 11.4, VBAT_WARN = 11.8;   // как в прошивке ESP32 (VBAT_LOW)
+const WATER_WET_V = 1.0;             // water sensor: выше — в корпусе вода
+const START = [43.646, 51.158];      // Актау
+
+const NAMES = { bottle: "Бутылки", plastic_bag: "Пакеты", can: "Банки", net_rope: "Сети и верёвки",
+                other_trash: "Прочий мусор", person_in_water: "Человек в воде" };
+const MODES = {
+  PATROL: ["Патрулирует: плывёт зигзагом и ищет мусор", ""],
+  APPROACH: ["Плывёт к мусору", ""],
+  LOST: ["Потеряла цель из вида, продолжает курс", ""],
+  COLLECT: ["Собирает мусор: конвейер включён", ""],
+  ALARM: ["Тревога: человек в воде. Лодка стоит, мигалка включена", "danger"],
+  LEAK: ["Протечка: моторы остановлены", "danger"],
+  LOWBAT: ["Аккумулятор разряжен: всё остановлено", "danger"],
+  NOLINK: ["Стоит: пропала связь с Control Hub или ESP32", "warn"],
+  NOFRAME: ["Стоит: нет кадров с камер", "warn"],
+  STOP: ["Аварийный стоп с пульта", "warn"],
+  IDLE: ["Ждёт запуска", ""],
+};
+
+// ======================================================================== состояние
+const state = { status: null, tel: null, hours: 24, route: [], dets: [], error: null };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (v, nd = 1) => (v === null || v === undefined || Number.isNaN(Number(v))) ? null : Number(v).toFixed(nd);
+const ago = (ts) => ts ? (Date.now() - new Date(ts).getTime()) / 1000 : Infinity;
+function agoText(s) {
+  if (!Number.isFinite(s)) return "никогда";
+  if (s < 0) s = 0;
+  if (s < 60) return `${Math.round(s)} с назад`;
+  if (s < 3600) return `${Math.round(s / 60)} мин назад`;
+  if (s < 86400) return `${Math.round(s / 3600)} ч назад`;
+  return new Date(Date.now() - s * 1000).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+}
+const timeText = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+// ======================================================================== карта
+const map = L.map("map", { zoomControl: true }).setView(START, 14);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, maxNativeZoom: 16,
+  attribution: "Подложка &copy; Esri, HERE, Garmin, &copy; участники OpenStreetMap",
+}).addTo(map);
+const routeLine = L.polyline([], { color: "#ffb547", weight: 3, opacity: .9 }).addTo(map);
+const detLayer = L.layerGroup().addTo(map);
+const boatMarker = L.marker(START, { icon: L.divIcon({ className: "", html: '<div class="boat-marker"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), keyboard: false, opacity: 0 }).addTo(map);
+let fitted = false;
+
+function drawDet(d) {
+  if (d.lat == null || d.lon == null) return;
+  const alarm = d.event_type === "alarm";
+  const m = L.circleMarker([d.lat, d.lon], {
+    radius: alarm ? 11 : 6, color: alarm ? "#ff5a52" : "#3dd6c6", weight: 2, fillOpacity: alarm ? .55 : .75,
+  }).addTo(detLayer);
+  const photo = d.photo_url_path ? `<img src="${esc(SUPABASE_URL + d.photo_url_path)}" alt="Фото: ${esc(NAMES[d.class] ?? d.class)}" loading="lazy">` : "";
+  m.bindPopup(`<b>${esc(NAMES[d.class] ?? d.class)}</b>, уверенность ${Math.round((d.confidence ?? 0) * 100)}%<br>` +
+              `${esc(timeText(d.detected_at))}, камера ${d.camera === "under" ? "под водой" : "сверху"}${photo}`);
+}
+
+function drawMap() {
+  routeLine.setLatLngs(state.route);
+  detLayer.clearLayers();
+  state.dets.forEach(drawDet);
+  const last = state.route[state.route.length - 1];
+  if (last) {
+    boatMarker.setLatLng(last).setOpacity(1);
+    if (!fitted) { map.fitBounds(L.latLngBounds(state.route).pad(0.25), { maxZoom: 16 }); fitted = true; }
+  } else {
+    boatMarker.setOpacity(0);
+  }
+}
+
+// ======================================================================== отрисовка показаний
+function setTile(id, value, unit, cls = "", note = "") {
+  const t = $(id);
+  t.classList.remove("bad", "low", "good");
+  if (cls) t.classList.add(cls);
+  t.querySelector(".v").innerHTML = value === null ? "—" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
+  const n = t.querySelector(".note");
+  if (n && note !== null) n.textContent = note;
+}
+
+function render() {
+  const s = state.status;
+  const pulseAge = s ? ago(s.updated_at || s.last_seen) : Infinity;
+  const online = pulseAge < OFFLINE_AFTER_S;
+  const p = $("pulse");
+  p.classList.toggle("online", online);
+  p.classList.toggle("offline", !online && !!s);
+  $("boatId").textContent = BOAT_ID;
+  if (state.error && !s) {
+    $("linkState").textContent = "Нет данных из базы";
+    $("linkSub").textContent = state.error;
+  } else if (!s) {
+    $("linkState").textContent = "Лодка ещё ни разу не выходила на связь";
+    $("linkSub").textContent = "Пульс появится, когда на Raspberry Pi запустится программа и будет интернет.";
+  } else {
+    $("linkState").textContent = online ? "В сети" : "Нет связи";
+    $("linkSub").textContent = `Пульс ${agoText(pulseAge)}` + (s.fps != null ? `, камеры ${num(s.fps, 0)} кадров/с` : "");
+  }
+  const modeEl = $("mode");
+  const m = s && MODES[s.mode];
+  modeEl.hidden = !s;
+  if (s) modeEl.textContent = (online ? "" : "Последнее известное: ") + (m ? m[0] : (s.mode || "режим неизвестен"));
+
+  // ---- тревоги сверху
+  const alerts = [];
+  const t = state.tel;
+  const telAge = t ? ago(t.recorded_at) : Infinity;
+  const fresh = telAge < STALE_AFTER_S;
+  if (s && online && m && m[1]) alerts.push([m[1], m[1] === "danger" ? "⚠" : "⏸", m[0], ""]);
+  if (t && fresh && t.leak) alerts.push(["danger", "💧", "Протечка!", "Вода в корпусе. Лодку нужно вытащить и проверить корпус."]);
+  if (s && !online) alerts.push(["warn", "📡", "Лодка не на связи", `Последний пульс ${agoText(pulseAge)}. Если лодка в воде, проверь телефон-модем и питание Raspberry Pi. Данные не пропадут: лодка отправит их, когда связь вернётся.`]);
+  if (state.error && s) alerts.push(["info", "ℹ", "Часть данных не загрузилась", state.error]);
+  $("alerts").innerHTML = alerts.map(([cls, ico, title, text]) =>
+    `<div class="alert ${cls}" role="${cls === "danger" ? "alert" : "status"}"><span class="ico" aria-hidden="true">${ico}</span><div>${esc(title)}${text ? `<span>${esc(text)}</span>` : ""}</div></div>`).join("");
+
+  // ---- показания
+  $("readings").classList.toggle("stale", !!t && !fresh);
+  if (!t) {
+    ["tTemp", "tPh", "tBat", "tHum"].forEach((id) => setTile(id, null, ""));
+    setTile("tLeak", null, "", "", "Датчики ещё ничего не присылали.");
+  } else {
+    setTile("tTemp", num(t.water_temp_c, 1), "°C");
+    setTile("tPh", num(t.ph, 2), "");
+    const bat = t.vbat_v ?? s?.battery;
+    setTile("tBat", num(bat, 1), "В", bat == null ? "" : bat < VBAT_LOW ? "bad" : bat < VBAT_WARN ? "low" : "good");
+    setTile("tHum", num(t.humidity_pct, 0), "%");
+    const water = [t.water1, t.water2, t.water3];
+    const wet = water.map((w, i) => (w != null && w > WATER_WET_V) ? i + 1 : null).filter(Boolean);
+    const leak = t.leak || wet.length > 0;
+    const parts = water.map((w, i) => `датчик ${i + 1}: ${w == null ? "нет" : w > WATER_WET_V ? "мокро" : "сухо"}`);
+    setTile("tLeak", leak ? "Вода в корпусе" : "Сухо", "", leak ? "bad" : "good",
+            (t.leak ? "Главный датчик протечки сработал. " : "") + "Water sensor: " + parts.join(", "));
+    $("tGas").querySelectorAll("[data-k]").forEach((el) => {
+      const v = num(t[el.dataset.k], 2);
+      el.innerHTML = v === null ? "—" : `${esc(v)}<small>В</small>`;
+    });
+    const hop = t.hopper_pct;
+    $("tHopper").hidden = hop == null;
+    if (hop != null) {
+      setTile("tHopper", num(hop, 0), "%", hop >= 90 ? "bad" : hop >= 70 ? "low" : "");
+      $("tHopper").querySelector(".bar > div").style.width = `${Math.max(0, Math.min(100, hop))}%`;
+    }
+  }
+  $("freshNote").textContent = t
+    ? `${timeText(t.recorded_at)} (${agoText(telAge)})` + (fresh ? "" : ". Значения устарели и показаны серым.")
+      + (t.lat != null ? `. Координаты ${num(t.lat, 5)}, ${num(t.lon, 5)}` : ". GPS без спутников.")
+    : "Пока нет.";
+
+  // ---- собрано
+  const by = (t && t.collected_by_class) || {};
+  const total = t?.collected_total ?? Object.values(by).reduce((a, b) => a + b, 0);
+  $("collectedTotal").textContent = t ? String(total) : "—";
+  $("collectedTotal").style.color = t ? "" : "var(--mist)";
+  const rows = Object.entries(by).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...rows.map(([, n]) => n));
+  $("classes").innerHTML = rows.map(([c, n]) =>
+    `<li><span>${esc(NAMES[c] ?? c)}</span><span class="track" aria-hidden="true"><span class="fill" style="display:block;width:${(n / max) * 100}%"></span></span><span class="n">${n}</span></li>`).join("");
+  $("classesEmpty").hidden = rows.length > 0 || !t;
+}
+
+// ======================================================================== данные
+function addRoutePoint(t) {
+  if (t.lat == null || t.lon == null) return;
+  state.route.push([t.lat, t.lon]);
+  routeLine.addLatLng([t.lat, t.lon]);
+  boatMarker.setLatLng([t.lat, t.lon]).setOpacity(1);
+  if (!fitted) { map.setView([t.lat, t.lon], 15); fitted = true; }
+}
+
+async function loadLive() {
+  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm");
+  const db = createClient(SUPABASE_URL, SUPABASE_KEY);
+  const errors = [];
+  const explain = (what, e) => {
+    const msg = String(e?.message || e);
+    if (/does not exist|schema cache|Could not find/i.test(msg))
+      return `${what}: таблицы нет в базе. Примени supabase/migrations/0003_dashboard.sql в Supabase → SQL Editor.`;
+    return `${what}: ${msg}`;
+  };
+
+  async function loadRange() {
+    const since = new Date(Date.now() - state.hours * 3600 * 1000).toISOString();
+    const [route, dets] = await Promise.all([
+      db.from("telemetry").select("lat,lon,recorded_at").eq("boat_id", BOAT_ID).not("lat", "is", null)
+        .gte("recorded_at", since).order("recorded_at", { ascending: true }).limit(5000),
+      db.from("detections_map").select("*").eq("boat_id", BOAT_ID).gte("detected_at", since)
+        .order("detected_at", { ascending: false }).limit(2000),
+    ]);
+    if (route.error) errors.push(explain("Маршрут", route.error));
+    if (dets.error) errors.push(explain("Мусор и тревоги", dets.error));
+    state.route = (route.data || []).map((r) => [r.lat, r.lon]);
+    state.dets = dets.data || [];
+    drawMap();
+  }
+
+  const [st, tel] = await Promise.all([
+    db.from("boat_status").select("*").eq("boat_id", BOAT_ID).maybeSingle(),
+    db.from("telemetry").select("*").eq("boat_id", BOAT_ID).order("recorded_at", { ascending: false }).limit(1),
+  ]);
+  if (st.error) errors.push(explain("Пульс лодки", st.error)); else state.status = st.data;
+  if (tel.error) errors.push(explain("Датчики", tel.error)); else state.tel = (tel.data || [])[0] || null;
+  await loadRange();
+  state.error = errors.join(" ") || null;
+  render();
+
+  document.querySelectorAll(".range button").forEach((b) => b.addEventListener("click", async () => {
+    document.querySelectorAll(".range button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    state.hours = Number(b.dataset.hours);
+    fitted = false;
+    await loadRange();
+  }));
+
+  // realtime: пульс, новые показания, новый мусор и тревоги
+  db.channel(`boat-${BOAT_ID}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "boat_status", filter: `boat_id=eq.${BOAT_ID}` },
+        (p) => { if (p.new && p.new.boat_id) { state.status = p.new; render(); } })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "telemetry", filter: `boat_id=eq.${BOAT_ID}` },
+        (p) => {
+          const t = p.new;
+          if (!state.tel || t.recorded_at >= state.tel.recorded_at) state.tel = t;
+          addRoutePoint(t);
+          render();
+        })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "detections", filter: `boat_id=eq.${BOAT_ID}` },
+        (p) => {
+          const d = p.new;
+          d.photo_url_path = d.photo_path ? `/storage/v1/object/public/detections/${d.photo_path}` : null;
+          state.dets.push(d);
+          drawDet(d);
+        })
+    .subscribe();
+}
+
+// ======================================================================== демо (?demo=1): выдуманные данные
+function loadDemo() {
+  $("demoTag").hidden = false;
+  const now = Date.now();
+  const route = [];
+  let lat = START[0] - 0.006, lon = START[1] - 0.012, hd = 200;
+  for (let i = 0; i < 160; i++) {
+    hd += (i % 40 < 20 ? 1.5 : -1.5);
+    lat += Math.cos(hd * Math.PI / 180) * 0.00006;
+    lon += Math.sin(hd * Math.PI / 180) * 0.00008;
+    route.push([lat, lon]);
+  }
+  state.route = route;
+  const cls = ["bottle", "can", "plastic_bag", "bottle", "other_trash", "net_rope", "bottle", "can"];
+  state.dets = cls.map((c, i) => ({ class: c, event_type: "trash", confidence: 0.6 + (i % 4) * 0.08, camera: i % 3 ? "front" : "under",
+    lat: route[15 + i * 17][0] + 0.0001, lon: route[15 + i * 17][1] - 0.0001, detected_at: new Date(now - (8 - i) * 600e3).toISOString() }));
+  state.dets.push({ class: "person_in_water", event_type: "alarm", confidence: 0.41, camera: "front",
+    lat: route[120][0] - 0.0002, lon: route[120][1], detected_at: new Date(now - 1500e3).toISOString() });
+  state.status = { boat_id: BOAT_ID, last_seen: new Date(now - 4000).toISOString(), mode: "COLLECT", battery: 12.3, fps: 16.4 };
+  state.tel = { recorded_at: new Date(now - 6000).toISOString(), lat, lon, water_temp_c: 14.6, ph: 8.12, vbat_v: 12.3,
+    leak: false, humidity_pct: 63, gas1: 0.62, gas2: 0.48, water1: 0.02, water2: 0.0, water3: null, hopper_pct: 38,
+    collected_total: 14, collected_by_class: { bottle: 6, can: 4, plastic_bag: 2, other_trash: 1, net_rope: 1 } };
+  drawMap();
+  render();
+}
+
+if (DEMO) loadDemo();
+else loadLive().catch((e) => { state.error = `Не удалось подключиться к Supabase: ${e?.message || e}. Проверь интернет.`; render(); });
+setInterval(render, 1000);   // "N с назад" и переход в "нет связи" без новых данных
+</script>
+</body>
+</html>
