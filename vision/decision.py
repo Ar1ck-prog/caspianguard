@@ -49,6 +49,15 @@ class DecisionMaker:
         self.state = "IDLE"
         self.light_level = int(dcfg.get("light_level", 0))
         self.light_on = True
+        # "собрано": лодка подошла к мусору вплотную и включила конвейер (вход в COLLECT). Это оценка —
+        # камера не видит, что предмет действительно заехал на конвейер. Один трек считается один раз.
+        self._collected: list[str] = []
+        self._counted: set[int | None] = set()
+
+    def pop_collected(self) -> list[str]:
+        """Классы мусора, собранного с прошлого вызова (для счётчиков и Supabase)."""
+        out, self._collected = self._collected, []
+        return out
 
     # ---------------------------------------------------------------- помощники
     def angle_to(self, det: Detection, frame_w: int) -> float:
@@ -119,6 +128,12 @@ class DecisionMaker:
             angle = self.angle_to(target, frame_w)
             if self.is_close(target, frame_w, frame_h):
                 self.collect_until = now + float(c["collect_s"])
+                if target.track_id is None or target.track_id not in self._counted:
+                    self._collected.append(target.name)
+                    if target.track_id is not None:
+                        self._counted.add(target.track_id)
+                        if len(self._counted) > 1000:
+                            self._counted.clear()
                 speed = float(c["collect_speed"])
                 return self._out(Command(speed, speed, True, False, "COLLECT", f"{target.name} close"))
             l, r = self.steer(float(c["approach_speed"]), angle)

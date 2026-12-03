@@ -38,6 +38,14 @@ def parse_source(src):
     return src
 
 
+def sensor_fields(s: dict) -> dict:
+    """Строки E / B от ESP32 -> колонки телеметрии (supabase/migrations/0003_dashboard.sql)."""
+    hums = [s[k] for k in ("hum1", "hum2", "hum3") if s.get(k) is not None]
+    out = {k: s.get(k) for k in ("gas1", "gas2", "water1", "water2", "water3", "hopper_pct")}
+    out["humidity_pct"] = round(sum(hums) / len(hums), 1) if hums else None
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="CaspianGuard AI — зрение и управление лодкой")
     ap.add_argument("--mode", choices=["shore", "onboard"], help="переопределить mode из config.yaml")
@@ -102,14 +110,16 @@ def main() -> int:
     if args.no_upload:  # тестовые события не смешиваем с настоящими: отдельная база, без отправки
         db_path, crops_dir = "runs/test_events.sqlite", "runs/test_crops"
     store = EventStore(db_path, crops_dir, ecfg["boat_id"], ecfg["table"], ecfg["bucket"],
-                       float(ecfg["upload_interval_s"]), ecfg.get("telemetry_table", "telemetry"))
+                       float(ecfg["upload_interval_s"]), ecfg.get("telemetry_table", "telemetry"),
+                       ecfg.get("status_table", "boat_status"))
     if args.no_upload:
         store.url = ""
         log.info("Испытание: события пишутся в %s и в Supabase НЕ отправляются", db_path)
     registry = TrackRegistry(float(ecfg["min_conf"]), int(ecfg["min_frames"]),
                              class_min_conf=ecfg.get("class_min_conf"))
     telemetry_every = float(ecfg.get("telemetry_interval_s", 10))
-    t_telemetry = 0.0
+    status_every = float(ecfg.get("status_interval_s", 10))
+    t_telemetry = t_status = 0.0
     view = None
     if mcfg.get("view", True) and not args.no_view and not args.benchmark:
         from vision.debug_view import DebugView
@@ -147,15 +157,19 @@ def main() -> int:
                 "telemetry": link.telemetry if link.telem_ok else None}
 
     def save_telemetry(now: float) -> None:
-        """Раз в telemetry_every секунд: GPS + температура воды, pH, аккумулятор -> очередь -> Supabase."""
-        nonlocal t_telemetry
+        """Раз в telemetry_every секунд: GPS, вода, АКБ, влажность, газ, вода в корпусе, бункер, собрано -> Supabase."""
+        nonlocal t_telemetry, t_status
+        if now - t_status >= status_every:   # пульс: сайт показывает "в сети" и режим лодки
+            t_status = now
+            store.set_status(cmd.state, link.battery_v, sum(fps.values()))
         t = link.telemetry
         if now - t_telemetry < telemetry_every or not t or not link.telem_ok:
             return
         t_telemetry = now
         g = gps.get()
         store.add_telemetry(g.lat if g.fix else None, g.lon if g.fix else None, g.source,
-                            t.get("temp"), t.get("ph"), t.get("vbat"), link.leak)
+                            t.get("temp"), t.get("ph"), link.battery_v, link.leak,
+                            **sensor_fields(link.sensors))
     log.info("Работаю. %s", "Окно: ПРОБЕЛ = аварийный стоп, L = свет, Q = выход." if view else "Ctrl+C = выход.")
 
     try:
@@ -213,12 +227,18 @@ def main() -> int:
             if "front" in frames and frames["front"] is not None:
                 fh, fw = frames["front"].shape[:2]
             cmd = decision.update(dets.get("front", []), dets.get("under", []), fw, fh, now)
+            collected = decision.pop_collected()
             if estop:
                 cmd = Command(0, 0, False, cmd.alarm, "STOP", "emergency stop (SPACE)", cmd.light)
             cmd = apply_safety(cmd, link.leak, link.lowbat)   # протечка / аккумулятор — важнее всего
             if link.gate and not link.link_ok:                # нет связи с хабом или ESP32 — стоп (S на хаб)
                 cmd = Command(0, 0, False, cmd.alarm, "NOLINK", "no link: " + ", ".join(link.lost_channels()),
                               cmd.light)
+            # "собрано" — только если конвейер правда включился (не стоим из-за связи, протечки, СТОПа; не dry-run)
+            if cmd.state == "COLLECT" and link.gate:
+                for cls in collected:
+                    store.add_collected(cls)
+                    log.info("СОБРАНО: %s (всего %d)", cls, sum(store.collected_counts().values()))
             link.send(cmd)
             link.poll()
             save_telemetry(now)

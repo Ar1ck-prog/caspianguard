@@ -211,8 +211,10 @@ events:
   boat_id: caspianguard-1
   table: detections
   bucket: detections
-  telemetry_table: telemetry        # GPS + температура воды, pH, аккумулятор (supabase/migrations/0002)
+  telemetry_table: telemetry        # GPS, вода, pH, АКБ (0002) + влажность, газ, вода в корпусе, бункер, собрано (0003)
   telemetry_interval_s: 10          # как часто записывать телеметрию
+  status_table: boat_status         # пульс лодки для страницы "Панель лодки" (supabase/migrations/0003)
+  status_interval_s: 10             # как часто отправлять пульс (сайт: нет пульса > 30 с = "нет связи")
 
 debug_view:
   max_width: 1600                   # ширина окна (обе камеры рядом)
