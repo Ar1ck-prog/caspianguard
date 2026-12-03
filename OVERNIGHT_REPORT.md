@@ -12,7 +12,7 @@
 | `f975e6f` | 3. Pi + Supabase: датчики в телеметрии, счётчики «собрано», пульс `boat_status`, миграция 0003 |
 | `b5f5139` | 4. Страница «Панель лодки» `site/index.html` |
 | `1395927` | 5. `deploy_pi.ps1`: модели необязательны |
-| последний | 6. README, TODO_FOR_ME, README хаба и ESP32, этот отчёт |
+| `63ad9e9` | 6. README, TODO_FOR_ME, README хаба и ESP32, этот отчёт |
 
 ## Окружение
 - Python **3.14.6** уже был, winget не понадобился. `.venv` только для тестов и симуляторов (pytest, numpy, opencv-headless,
