@@ -50,7 +50,7 @@
 // ---- Что подключено (0 = нет, 1 = есть). Эти три флага проверяются при сборке. ----
 // Моторы на ESP32 (старый режим, 2× BTS7960). В основной схеме моторы на REV Control Hub — можно поставить 0.
 #ifndef ESP32_MOTORS
-#define ESP32_MOTORS   1
+#define ESP32_MOTORS   0
 #endif
 // Модуль ADS1115 (I2C, SDA 21 / SCL 5): ещё 4 аналоговых входа — газ 2, вода 2, вода 3.
 // Без него работают только газ 1 (пин 32) и вода 1 (пин 39): других свободных входов ADC1 нет.
@@ -84,13 +84,13 @@ const int CONVEYOR_POWER = 80;     // мощность конвейера при
 const int CONVEYOR_STEP  = 5;      // плавный пуск конвейера (% за 20 мс)
 
 // ---- Датчик протечки ----
-const bool LEAK_ENABLED   = true;  // датчик ещё не подключён? поставь false, иначе "висящий" пин даст ложную протечку
+const bool LEAK_ENABLED   = false;  // датчик ещё не подключён? поставь false, иначе "висящий" пин даст ложную протечку
 const int  LEAK_THRESHOLD = 1500;  // 0..4095: выше — вода. Сухой датчик даёт ~0, мокрый — 1500..4000
 const unsigned long LEAK_PERIOD_MS = 2000;  // как часто мерить (питание включается только на время замера)
 const unsigned long LEAK_SETTLE_MS = 10;
 
 // ---- Температура воды DS18B20 ----
-const bool TEMP_ENABLED = true;
+const bool TEMP_ENABLED = false;
 
 // ---- pH (по желанию) ----
 const bool  PH_ENABLED = false;    // подключил модуль pH — поставь true и откалибруй (см. README)
