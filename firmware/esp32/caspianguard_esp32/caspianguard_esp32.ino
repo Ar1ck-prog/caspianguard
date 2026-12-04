@@ -54,8 +54,8 @@
 #ifndef ESP32_MOTORS
 #define ESP32_MOTORS   0
 #endif
-// Модуль ADS1115 (I2C, SDA 21 / SCL 5): ещё 4 аналоговых входа. Сейчас не нужен: все 5 датчиков газа и воды
-// сидят прямо на ADC1 (32, 34, 39, 35, 36). Пригодится, чтобы вернуть АКБ, pH или протечку (их пины заняты).
+// Модуль ADS1115 (I2C, SDA 21 / SCL 5): ещё 4 аналоговых входа. Сейчас не нужен: газ и вода сидят прямо
+// на ADC1 (MQ 33/35, water 32/34). Пригодится, чтобы вернуть pH, протечку или DS18B20 (их пины заняты).
 #ifndef ADS_ENABLED
 #define ADS_ENABLED    0
 #endif
@@ -95,7 +95,7 @@ const unsigned long LEAK_PERIOD_MS = 2000;  // как часто мерить (�
 const unsigned long LEAK_SETTLE_MS = 10;
 
 // ---- Температура воды DS18B20 ----
-const bool TEMP_ENABLED = false;
+const bool TEMP_ENABLED = false;   // ПИН 33 ТЕПЕРЬ ЗАНЯТ MQ №1 — DS18B20 без нового пина не включить
 
 // ---- pH (по желанию) ----
 const bool  PH_ENABLED = false;    // ПИН 35 ТЕПЕРЬ ЗАНЯТ water sensor №2 — pH без нового пина не включить
@@ -113,7 +113,7 @@ const float GAS_DIVIDER    = 1.5;        // (10+20)/20: на пине 0..3,33 В
 // MQ нужно прогреться 1–3 минуты после включения: первые значения завышены — это нормально.
 
 // ---- Water sensor: 3 шт. (питание 3,3 В, выход S прямо на вход — без делителя) ----
-const bool WATER_ENABLED[3] = {true, true, true};
+const bool WATER_ENABLED[3] = {true, true, false};  // №3 нет (сгоревший отключён) — в E будет nan
 
 // ---- Местная тревога: мигалка + зуммер через MOSFET (команда A,1 / A,0) ----
 const unsigned long ALARM_PULSE_MS = 0;  // 0 = выход горит постоянно; 500 = пищит/мигает 0,5 с вкл / 0,5 с выкл
@@ -123,8 +123,8 @@ const float HOPPER_EMPTY_CM = 30.0;      // расстояние от датчи
 const float HOPPER_FULL_CM  = 5.0;       // расстояние, когда бункер полный
 
 // ---- Аккумулятор ----
-// ПИН 36 ТЕПЕРЬ ЗАНЯТ water sensor №3: напряжение АКБ не меряется, в T всегда nan, защиты LOWBAT нет.
-// Включать нельзя: мокрый water sensor дал бы ложный "разряд" и остановку всего.
+// Пин 36 свободен, но делитель АКБ не подключён: напряжение не меряется, в T nan, защиты LOWBAT нет.
+// Подключишь делитель 47к/10к на пин 36 — поставь true. Без делителя не включай: "висящий" пин может дать ложный разряд.
 const bool  VBAT_ENABLED = false;
 const float VBAT_DIVIDER = 5.7;    // делитель 47к (сверху) / 10к (снизу): (47+10)/10
 const float VBAT_CAL     = 1.00;   // поправка: (вольтметр) / (что показывает ESP32)
@@ -139,30 +139,30 @@ const int PIN_CONVEYOR = 13;       // MOSFET конвейера (ШИМ)
 const int PIN_LIGHT    = 4;        // MOSFET подводного света (ШИМ)
 const int PIN_GPS_RX   = 16;       // RX2 ESP32 <- TX модуля NEO-6M
 const int PIN_GPS_TX   = 17;       // TX2 ESP32 -> RX модуля
-const int PIN_LEAK     = 34;       // датчик протечки S — СЕЙЧАС ЗАНЯТ MQ №2 (LEAK_ENABLED должен быть false)
+const int PIN_LEAK     = 34;       // датчик протечки S — СЕЙЧАС ЗАНЯТ water sensor №2 (LEAK_ENABLED должен быть false)
 const int PIN_LEAK_PWR = 22;       // питание датчика протечки
-const int PIN_DS18B20  = 33;       // DS18B20 DATA (резистор 4,7 кОм к 3,3 В!)
-const int PIN_PH       = 35;       // pH через делитель — СЕЙЧАС ЗАНЯТ water sensor №2 (PH_ENABLED должен быть false)
-const int PIN_VBAT     = 36;       // АКБ через делитель — СЕЙЧАС ЗАНЯТ water sensor №3 (VBAT_ENABLED должен быть false)
+const int PIN_DS18B20  = 33;       // DS18B20 DATA — СЕЙЧАС ЗАНЯТ MQ №1 (TEMP_ENABLED должен быть false)
+const int PIN_PH       = 35;       // pH через делитель — СЕЙЧАС ЗАНЯТ MQ №2 (PH_ENABLED должен быть false)
+const int PIN_VBAT     = 36;       // АКБ через делитель 47к/10к (VP, только вход). Свободен, VBAT_ENABLED = false
 const int PIN_LED      = 2;        // встроенный светодиод
 // датчики по схеме офиса (декабрь 2026)
 const int PIN_DHT[3]   = {14, 15, 27};  // DHT11 DATA (модуль с резистором 10 кОм к 3,3 В). 27 = бывший EN левого BTS7960
-const int PIN_GAS1     = 32;       // MQ №1 через делитель 10к/20к (ADC1)
-const int PIN_GAS2     = 34;       // MQ №2 через делитель 10к/20к (ADC1, только вход)
-const int PIN_WATER1   = 39;       // water sensor №1 (VN, ADC1, только вход)
-const int PIN_WATER2   = 35;       // water sensor №2 (ADC1, только вход)
-const int PIN_WATER3   = 36;       // water sensor №3 (VP, ADC1, только вход)
+const int PIN_GAS1     = 33;       // MQ №1 AO -> 10к -> пин, пин -> 20к -> GND (ADC1). 33 = бывший DS18B20
+const int PIN_GAS2     = 35;       // MQ №2 AO -> 10к -> пин, пин -> 20к -> GND (ADC1, только вход). 35 = бывший pH
+const int PIN_WATER1   = 32;       // water sensor №1 S напрямую (ADC1)
+const int PIN_WATER2   = 34;       // water sensor №2 S напрямую (ADC1, только вход). 34 = бывшая протечка
+const int PIN_WATER3   = 39;       // water sensor №3 — не подключён (WATER_ENABLED[2] = false), пин 39 свободен
 const int PIN_ALARM    = 12;       // MOSFET мигалки и зуммера. ОБЯЗАТЕЛЬНО 10 кОм затвор–GND: при включении пин 12 должен быть LOW
 const int PIN_SDA      = 21;       // I2C ADS1115
 const int PIN_SCL      = 5;
 const int PIN_HOPPER_TRIG = 18;    // HC-SR04 (только ESP32_MOTORS 0)
 const int PIN_HOPPER_ECHO = 19;    // ECHO 5 В -> делитель 1 кОм сверху / 2 кОм снизу -> пин 19
 const uint8_t ADS_ADDR = 0x48;     // ADDR модуля -> GND
-// каналы ADS1115 сейчас не используются в E (газ 2, вода 2, вода 3 — прямо на пинах 34/35/36)
+// каналы ADS1115 сейчас не используются в E (газ и вода — прямо на пинах 33/35 и 32/34)
 
-static_assert(!LEAK_ENABLED, "пин 34 занят MQ №2: для датчика протечки нужен другой пин");
-static_assert(!PH_ENABLED,   "пин 35 занят water sensor №2: для pH нужен другой пин");
-static_assert(!VBAT_ENABLED, "пин 36 занят water sensor №3: мокрый датчик дал бы ложный LOWBAT");
+static_assert(!LEAK_ENABLED, "пин 34 занят water sensor №2: для датчика протечки нужен другой пин");
+static_assert(!PH_ENABLED,   "пин 35 занят MQ №2: для pH нужен другой пин");
+static_assert(!TEMP_ENABLED, "пин 33 занят MQ №1: для DS18B20 нужен другой пин");
 
 const unsigned long TELEMETRY_MS   = 1000;
 const unsigned long SENSORS_OFFSET_MS = 500;   // строка E — между строками T: ESP32 "подаёт голос" каждые 0,5 с
@@ -773,8 +773,10 @@ void setup() {
   pinMode(PIN_LED, OUTPUT);
   pinMode(PIN_LEAK_PWR, OUTPUT);
   digitalWrite(PIN_LEAK_PWR, LOW);
-  pinMode(PIN_DS18B20, OUTPUT_OPEN_DRAIN);
-  digitalWrite(PIN_DS18B20, HIGH);
+  if (TEMP_ENABLED) {                      // иначе пин 33 — вход MQ №1, не трогаем
+    pinMode(PIN_DS18B20, OUTPUT_OPEN_DRAIN);
+    digitalWrite(PIN_DS18B20, HIGH);
+  }
   pinMode(PIN_ALARM, OUTPUT);
   digitalWrite(PIN_ALARM, LOW);
   dhtBegin();
@@ -782,7 +784,7 @@ void setup() {
   pinMode(PIN_GAS2, INPUT);
   pinMode(PIN_WATER1, INPUT);
   pinMode(PIN_WATER2, INPUT);
-  pinMode(PIN_WATER3, INPUT);
+  if (WATER_ENABLED[2]) pinMode(PIN_WATER3, INPUT);
   analogSetAttenuation(ADC_11db);          // диапазон 0..~3,1 В
 #if ADS_ENABLED
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
@@ -812,8 +814,8 @@ void setup() {
   Serial.println("# === CaspianGuard ESP32 ===");
   Serial.printf("# протечка: %s, DS18B20: %s, pH: %s, АКБ: %s\n", LEAK_ENABLED ? "вкл" : "ВЫКЛ",
                 TEMP_ENABLED ? "вкл" : "ВЫКЛ", PH_ENABLED ? "вкл" : "выкл",
-                VBAT_ENABLED ? "вкл" : "НЕ МЕРЯЕТСЯ (пин 36 = water 3)");
-  Serial.println("# пины: DHT 14/15/27, MQ 32/34, water 39/35/36, GPS 16/17");
+                VBAT_ENABLED ? "вкл" : "НЕ МЕРЯЕТСЯ (делитель на пин 36 не подключён)");
+  Serial.println("# пины: DHT 14/15/27, MQ 33/35, water 32/34 (№3 нет), GPS 16/17");
   Serial.printf("# моторы на ESP32 (BTS7960): %s, ADS1115: %s, бункер HC-SR04: %s\n",
                 ESP32_MOTORS ? "да" : "нет (Control Hub)", ADS_ENABLED ? "вкл" : "выкл", HOPPER_ENABLED ? "вкл" : "выкл");
   Serial.println("# жду команды от Raspberry Pi...");
