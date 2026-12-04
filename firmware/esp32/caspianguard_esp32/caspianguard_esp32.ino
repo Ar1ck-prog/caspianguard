@@ -15,6 +15,7 @@
  *     S                стоп: моторы 0 сразу, конвейер выкл (свет не трогаем)
  *     A,1 / A,0        местная тревога (мигалка + зуммер) вкл / выкл
  *     ?                диагностика: "сырые" значения датчиков (для калибровки)
+ *     D                диагностика DHT11: уровень линии в покое и результат чтения (только на стенде, блокирует 3–7 с)
  *   ESP32 -> Pi:
  *     T,<lat>,<lon>,<leak>,<temp>,<ph>,<vbat>   раз в секунду. Нет значения = nan
  *     E,<hum1>,<hum2>,<hum3>,<gas1>,<gas2>,<water1>,<water2>,<water3>
@@ -30,8 +31,8 @@
  *   - протечка -> моторы и конвейер стоп, драйверы выключены (EN = LOW);
  *   - аккумулятор < 11,4 В дольше 3 с -> всё стоп, мигает светодиод на плате.
  *
- * Только встроенные возможности пакета плат ESP32 — НИЧЕГО доустанавливать не нужно
- * (DS18B20, DHT11 и ADS1115 читаются своим маленьким кодом, без сторонних библиотек; ADS1115 — через Wire).
+ * Библиотеки: DHT sensor library (Adafruit) + Adafruit Unified Sensor — PlatformIO ставит их сам (lib_deps),
+ * в Arduino IDE — через Library Manager. DS18B20 и ADS1115 читаются своим маленьким кодом (ADS1115 — через Wire).
  *
  * Сборка и прошивка (подробно — firmware/esp32/README.md):
  *   PlatformIO:  cd firmware/esp32 && pio run -t upload && pio device monitor
@@ -42,6 +43,7 @@
 #include "driver/gpio.h"
 #include <Wire.h>     // входит в пакет плат ESP32 (нужен для ADS1115)
 #include "esp_timer.h"
+#include <DHT.h>     // DHT sensor library by Adafruit (+ Adafruit Unified Sensor), см. platformio.ini
 
 // =====================================================================
 //  НАСТРОЙКИ — меняй здесь
@@ -462,13 +464,14 @@ void adcPoll(unsigned long now) {
 
 float vbatReport() { return (!isnan(vbat) && vbat >= VBAT_PRESENT) ? vbat : NAN; }
 
-// ---------- DHT11: свой маленький код (без библиотек) ----------
-// Старт: тянем линию вниз 20 мс (без ожидания в loop), затем ~5 мс читаем 40 бит с отключёнными прерываниями.
+// ---------- DHT11: библиотека Adafruit "DHT sensor library" ----------
+// Датчики опрашиваются по очереди, один за вызов. read() блокирует ~25 мс (старт 20 мс + 40 бит).
+DHT dhtSensors[3] = {DHT(PIN_DHT[0], DHT11), DHT(PIN_DHT[1], DHT11), DHT(PIN_DHT[2], DHT11)};
 float humidity[3] = {NAN, NAN, NAN};
 uint8_t dhtFails[3] = {0, 0, 0};
 int dhtIdx = 0;
-bool dhtStarting = false;
-unsigned long dhtT0 = 0, dhtLastMs = 0;
+unsigned long dhtLastMs = 0;
+unsigned long dhtReadMs[3] = {0, 0, 0};   // когда датчик опрашивали последний раз (DHT11 — не чаще раза в 1 с)
 portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
 
 // ждать уровень level не дольше timeoutUs; вернуть сколько ждали (мкс) или -1
@@ -480,44 +483,93 @@ static int dhtWait(gpio_num_t pin, int level, int timeoutUs) {
   return (int)(esp_timer_get_time() - t0);
 }
 
-bool dhtReadBits(int pinNum, float& hum) {
-  gpio_num_t pin = (gpio_num_t)pinNum;
-  uint8_t d[5] = {0, 0, 0, 0, 0};
-  bool ok = true;
-  pinMode(pinNum, INPUT_PULLUP);           // отпускаем линию: датчик отвечает
-  portENTER_CRITICAL(&dhtMux);
-  if (dhtWait(pin, 0, 100) < 0 || dhtWait(pin, 1, 100) < 0 || dhtWait(pin, 0, 100) < 0) ok = false;
-  for (int i = 0; ok && i < 40; i++) {
-    if (dhtWait(pin, 1, 80) < 0) { ok = false; break; }     // 50 мкс низкий уровень перед каждым битом
-    int high = dhtWait(pin, 0, 100);                         // 26–28 мкс = 0, 70 мкс = 1
-    if (high < 0) { ok = false; break; }
-    if (high > 40) d[i / 8] |= (uint8_t)(0x80 >> (i % 8));
-  }
-  portEXIT_CRITICAL(&dhtMux);
-  if (!ok || (uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;
-  float h = d[0] + d[1] * 0.1f;
-  if (h < 0 || h > 100) return false;
-  hum = h;
-  return true;
+void dhtBegin() {
+  for (int i = 0; i < 3; i++) if (DHT_ENABLED[i]) dhtSensors[i].begin();
+}
+
+// прочитать датчик i библиотекой; влажность в hum (или NAN)
+static bool dhtReadOne(int i, float& hum, float& temp) {
+  bool ok = dhtSensors[i].read(true);          // true: читать сейчас, без 2-секундного кэша библиотеки
+  dhtReadMs[i] = millis();
+  hum  = ok ? dhtSensors[i].readHumidity()    : NAN;   // берут уже прочитанные данные, датчик не трогают
+  temp = ok ? dhtSensors[i].readTemperature() : NAN;
+  return ok && !isnan(hum);
 }
 
 void dhtPoll(unsigned long now) {
-  if (!dhtStarting && now - dhtLastMs >= DHT_STEP_MS) {
-    dhtLastMs = now;
-    for (int k = 0; k < 3 && !DHT_ENABLED[dhtIdx]; k++) dhtIdx = (dhtIdx + 1) % 3;
-    if (!DHT_ENABLED[dhtIdx]) return;
-    pinMode(PIN_DHT[dhtIdx], OUTPUT);
-    digitalWrite(PIN_DHT[dhtIdx], LOW);    // сигнал "старт" (DHT11 нужно >= 18 мс)
-    dhtStarting = true;
-    dhtT0 = now;
-  }
-  if (dhtStarting && now - dhtT0 >= 20) {
-    dhtStarting = false;
-    float h;
-    if (dhtReadBits(PIN_DHT[dhtIdx], h)) { humidity[dhtIdx] = h; dhtFails[dhtIdx] = 0; }
-    else if (++dhtFails[dhtIdx] >= 3) humidity[dhtIdx] = NAN;   // 3 ошибки подряд — датчика нет
-    pinMode(PIN_DHT[dhtIdx], INPUT_PULLUP);
-    dhtIdx = (dhtIdx + 1) % 3;
+  if (now - dhtLastMs < DHT_STEP_MS) return;
+  dhtLastMs = now;
+  for (int k = 0; k < 3 && !DHT_ENABLED[dhtIdx]; k++) dhtIdx = (dhtIdx + 1) % 3;
+  if (!DHT_ENABLED[dhtIdx]) return;
+  int i = dhtIdx;
+  dhtIdx = (dhtIdx + 1) % 3;
+  float h, t;
+  if (dhtReadOne(i, h, t)) { humidity[i] = h; dhtFails[i] = 0; }
+  else if (++dhtFails[i] >= 3) humidity[i] = NAN;   // 3 ошибки подряд — датчика нет
+}
+
+// ---------- Диагностика DHT (команда D, только на стенде: блокирует loop на 3–7 с) ----------
+// Ручной старт: отвечает ли датчик вообще. Библиотека говорит только "получилось / нет",
+// поэтому причину ошибки выясняем сами.
+// 0 = датчик ответил, 1 = линия не поднялась после отпускания (прижата к GND), 2 = нет ответа (таймаут)
+static int dhtProbe(int pin) {
+  gpio_num_t gp = (gpio_num_t)pin;
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  delay(20);
+  pinMode(pin, INPUT_PULLUP);
+  int rc = 0;
+  portENTER_CRITICAL(&dhtMux);
+  if (dhtWait(gp, 1, 100) < 0) rc = 1;          // после отпускания линия должна подняться
+  else if (dhtWait(gp, 0, 300) < 0) rc = 2;     // датчик отвечает низким уровнем через 20–40 мкс
+  portEXIT_CRITICAL(&dhtMux);
+  return rc;
+}
+
+static void dhtWaitQuiet(int i) {                // DHT11 нельзя опрашивать чаще раза в секунду
+  unsigned long since = millis() - dhtReadMs[i];
+  if (since < 1100) delay(1100 - since);
+}
+
+void dhtDiag() {
+  Serial.println("# DHT диагностика (loop стоит несколько секунд):");
+  for (int i = 0; i < 3; i++) {
+    int pin = PIN_DHT[i];
+    if (!DHT_ENABLED[i]) { Serial.printf("# DHT%d пин %d: выключен (DHT_ENABLED)\n", i + 1, pin); continue; }
+    dhtWaitQuiet(i);
+    // уровень в покое. С pulldown ESP32 (~45 кОм к GND) единица будет только если резистор
+    // модуля (10 кОм) тянет линию к живым 3,3 В. Без подтяжек — что на линии "само по себе".
+    pinMode(pin, INPUT_PULLDOWN);
+    delay(5);
+    int lvlPd = digitalRead(pin);
+    pinMode(pin, INPUT);
+    delay(2);
+    int lvlFree = digitalRead(pin);
+    // напряжение не меряем: на этих пинах (ADC2) analogReadMilliVolts показывал 3135 мВ при цифровом нуле
+    pinMode(pin, INPUT_PULLUP);
+
+    float h, t;
+    bool ok = dhtReadOne(i, h, t);
+    if (ok) {
+      Serial.printf("# DHT%d пин %d: покой с pulldown=%d, без подтяжек=%d | библиотека: OK, влажность %.0f%%, темп %.0f C\n",
+                    i + 1, pin, lvlPd, lvlFree, h, t);
+      continue;
+    }
+    dhtWaitQuiet(i);
+    int rc = dhtProbe(pin);
+    dhtReadMs[i] = millis();
+    pinMode(pin, INPUT_PULLUP);
+    const char* why =
+        rc == 1 ? "линия прижата к GND (замыкание DATA на GND или датчик без питания тянет вниз)" :
+        rc == 2 ? (lvlPd ? "подтяжка есть, но датчик молчит: мёртв, нет GND, или на этом пине не DHT" :
+                           "нет подтяжки к 3,3 В: нет питания VCC/GND, нет резистора или провод DATA не на этом пине") :
+                  "датчик отвечает, но данные битые: плохой контакт, длинный провод, помехи";
+    // одной строкой, чтобы Pi не получил кусок без "#"
+    Serial.printf("# DHT%d пин %d: покой с pulldown=%d, без подтяжек=%d | библиотека: ОШИБКА | ручной старт: %s -> %s\n",
+                  i + 1, pin, lvlPd, lvlFree,
+                  rc == 1 ? "код 1 (линия LOW)" : rc == 2 ? "код 2 (таймаут, нет ответа)" : "код 0 (ответ есть)", why);
+    if (pin == 0)
+      Serial.println("#   (на GPIO0 стоит подтяжка 10 кОм самой платы ESP32 для кнопки BOOT: единица тут не доказывает питание DHT)");
   }
 }
 
@@ -669,6 +721,9 @@ bool handleLine(String line) {
   } else if (kind == "?" && c1 < 0) {
     printDiag();
     return true;                           // диагностика не продлевает failsafe
+  } else if (kind == "D" && c1 < 0) {
+    dhtDiag();
+    return true;                           // тоже не продлевает failsafe
   } else {
     return false;
   }
@@ -705,7 +760,7 @@ void setup() {
   digitalWrite(PIN_DS18B20, HIGH);
   pinMode(PIN_ALARM, OUTPUT);
   digitalWrite(PIN_ALARM, LOW);
-  for (int i = 0; i < 3; i++) pinMode(PIN_DHT[i], INPUT_PULLUP);
+  dhtBegin();
   pinMode(PIN_GAS1, INPUT);
   pinMode(PIN_WATER1, INPUT);
   analogSetAttenuation(ADC_11db);          // диапазон 0..~3,1 В
