@@ -98,7 +98,7 @@ const unsigned long LEAK_SETTLE_MS = 10;
 const bool TEMP_ENABLED = false;   // ПИН 33 ТЕПЕРЬ ЗАНЯТ MQ №1 — DS18B20 без нового пина не включить
 
 // ---- pH (по желанию) ----
-const bool  PH_ENABLED = false;    // ПИН 35 ТЕПЕРЬ ЗАНЯТ water sensor №2 — pH без нового пина не включить
+const bool  PH_ENABLED = false;    // ПИН 35 ТЕПЕРЬ ЗАНЯТ MQ №2 — pH без нового пина не включить
 const float PH_DIVIDER = 1.5;      // делитель 10к (сверху) / 20к (снизу): (10+20)/20
 const float PH_V7 = 2.50;          // напряжение модуля в буферном растворе pH 7 (команда ? покажет "ph_v")
 const float PH_V4 = 3.05;          // напряжение модуля в буферном растворе pH 4
