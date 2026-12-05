@@ -122,6 +122,9 @@ class EventStore:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.online: bool | None = None  # None = ещё не пробовали
+        self.report_every_s = 60.0       # раз в минуту строка в лог: сколько телеметрии и пульсов ушло
+        self._sent = {"telemetry": 0, "status": 0, "events": 0}
+        self._t_report = time.monotonic()
         self.url = (env("SUPABASE_URL", required=False) or "").rstrip("/")
         self.key = env("SUPABASE_SERVICE_KEY", required=False) or ""
         if not (self.url and self.key):
@@ -208,6 +211,33 @@ class EventStore:
         h.update(extra or {})
         return h
 
+    def _set_online(self, ok: bool, err: Exception | None = None) -> None:
+        """Связь с Supabase пропала / вернулась — одна строка в лог при каждой смене."""
+        if not ok and self.online is not False:
+            log.warning("Supabase: нет связи (нет интернета или сервер недоступен: %s) — "
+                        "события, телеметрия и пульс копятся в очереди %s",
+                        type(err).__name__ if err else "?", self.db_path)
+        elif ok and self.online is False:
+            log.info("Supabase: связь восстановлена — отправляю очередь")
+        self.online = ok
+
+    def report(self, now: float | None = None) -> str | None:
+        """Раз в report_every_s: «Supabase: телеметрия и пульс отправлены» со счётчиками. Возвращает строку или None."""
+        now = time.monotonic() if now is None else now
+        if now - self._t_report < self.report_every_s:
+            return None
+        self._t_report = now
+        s, self._sent = self._sent, {"telemetry": 0, "status": 0, "events": 0}
+        if not (s["telemetry"] or s["status"] or s["events"]):
+            return None   # за минуту ничего не ушло: про потерю связи уже написано отдельно
+        with self._lock:
+            waiting = self.db.execute("SELECT COUNT(*) FROM telemetry WHERE uploaded=0").fetchone()[0]
+        msg = (f"Supabase: телеметрия и пульс отправлены (за минуту: телеметрия {s['telemetry']} строк, "
+               f"пульс {s['status']}, находки {s['events']}; в очереди: находки {self.pending_count()}, "
+               f"телеметрия {waiting})")
+        log.info(msg)
+        return msg
+
     def upload_pending(self, limit: int = 20) -> int:
         """Отправить до limit событий. Возвращает число отправленных."""
         if not (self.url and self.key):
@@ -234,9 +264,7 @@ class EventStore:
                                   headers=self._headers({"Prefer": "resolution=merge-duplicates,return=minimal"}))
                 r.raise_for_status()
             except (requests.ConnectionError, requests.Timeout) as e:
-                if self.online is not False:
-                    log.info("Нет интернета/Supabase недоступен — события ждут в очереди (%s)", type(e).__name__)
-                self.online = False
+                self._set_online(False, e)
                 return sent
             except requests.HTTPError as e:
                 msg = f"{e.response.status_code}: {e.response.text[:200]}"
@@ -244,15 +272,14 @@ class EventStore:
                 with self._lock:
                     self.db.execute("UPDATE events SET attempts=attempts+1, last_error=? WHERE id=?", (msg, eid))
                     self.db.commit()
-                self.online = True
+                self._set_online(True)
                 continue
             with self._lock:
                 self.db.execute("UPDATE events SET uploaded=1, last_error=NULL WHERE id=?", (eid,))
                 self.db.commit()
-            if self.online is not True:
-                log.info("Связь с Supabase есть — отправляю очередь")
-            self.online = True
+            self._set_online(True)
             sent += 1
+        self._sent["events"] += sent
         return sent
 
     def upload_telemetry(self, limit: int = 200) -> int:
@@ -275,8 +302,8 @@ class EventStore:
             r = requests.post(f"{self.url}/rest/v1/{self.telemetry_table}?on_conflict=id", json=body, timeout=20,
                               headers=self._headers({"Prefer": "resolution=merge-duplicates,return=minimal"}))
             r.raise_for_status()
-        except (requests.ConnectionError, requests.Timeout):
-            self.online = False
+        except (requests.ConnectionError, requests.Timeout) as e:
+            self._set_online(False, e)
             return 0
         except requests.HTTPError as e:
             log.error("Supabase отклонил телеметрию: %s: %s", e.response.status_code, e.response.text[:200])
@@ -284,7 +311,8 @@ class EventStore:
         with self._lock:
             self.db.executemany("UPDATE telemetry SET uploaded=1 WHERE id=?", [(r[0],) for r in rows])
             self.db.commit()
-        self.online = True
+        self._set_online(True)
+        self._sent["telemetry"] += len(rows)
         return len(rows)
 
     def upload_status(self) -> bool:
@@ -301,8 +329,8 @@ class EventStore:
             r = requests.post(f"{self.url}/rest/v1/{self.status_table}?on_conflict=boat_id", json=body, timeout=10,
                               headers=self._headers({"Prefer": "resolution=merge-duplicates,return=minimal"}))
             r.raise_for_status()
-        except (requests.ConnectionError, requests.Timeout):
-            self.online = False
+        except (requests.ConnectionError, requests.Timeout) as e:
+            self._set_online(False, e)
             return False
         except requests.HTTPError as e:
             log.error("Supabase отклонил пульс: %s: %s", e.response.status_code, e.response.text[:200])
@@ -311,7 +339,8 @@ class EventStore:
             self.db.execute("UPDATE boat_status SET uploaded=1 WHERE boat_id=? AND last_seen=?",
                             (self.boat_id, body["last_seen"]))
             self.db.commit()
-        self.online = True
+        self._set_online(True)
+        self._sent["status"] += 1
         return True
 
     def _loop(self) -> None:
@@ -324,6 +353,7 @@ class EventStore:
                     log.info("Отправлено в Supabase: %d, в очереди: %d", n, self.pending_count())
                 if nt:
                     log.debug("Телеметрия отправлена: %d строк", nt)
+                self.report()
                 if n >= 20 or nt >= 200:
                     continue  # очередь большая — сразу следующую порцию
             except Exception as e:  # поток отправки не должен умирать

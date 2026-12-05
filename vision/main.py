@@ -46,6 +46,27 @@ def sensor_fields(s: dict) -> dict:
     return out
 
 
+class InferLimiter:
+    """Не чаще hz распознаваний в секунду на каждую камеру (0 / None = без ограничения).
+
+    Кадр, пришедший раньше срока, просто ждёт: следующий цикл возьмёт самый свежий кадр камеры.
+    Меньше распознаваний — меньше нагрузка и нагрев Raspberry Pi.
+    """
+
+    def __init__(self, hz: float | None):
+        self.period = 1.0 / float(hz) if hz and float(hz) > 0 else 0.0
+        self._last: dict[str, float] = {}
+
+    def ready(self, camera: str, now: float) -> bool:
+        if not self.period:
+            return True
+        last = self._last.get(camera)
+        if last is not None and now - last < self.period - 1e-3:   # допуск: кадр ровно через период не пропускать
+            return False
+        self._last[camera] = now
+        return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="CaspianGuard AI — зрение и управление лодкой")
     ap.add_argument("--mode", choices=["shore", "onboard"], help="переопределить mode из config.yaml")
@@ -94,6 +115,11 @@ def main() -> int:
     if not sources:
         log.error("Ни одной камеры не включено — проверь раздел cameras в config.yaml")
         return 1
+    max_hz = 0.0 if args.benchmark else float(dcfg.get("max_infer_hz") or 0)   # замер FPS — без ограничения
+    limiter = InferLimiter(max_hz)
+    if max_hz:
+        log.info("Распознавание: не чаще %.1f раз/с на камеру (detector.max_infer_hz)", max_hz)
+    noframe_s = max(1.0, 2.0 * limiter.period)   # "нет кадров" — не путать с паузой ограничителя
 
     decision = DecisionMaker(cfg["decision"], cfg["cameras"]["front"].get("hfov_deg", 70))
     apply_link_args(cfg, args)
@@ -180,7 +206,7 @@ def main() -> int:
             got_new = False
             for name, src in sources.items():
                 frame, fid, _ = src.read()
-                if frame is None or fid == last_fid[name]:
+                if frame is None or fid == last_fid[name] or not limiter.ready(name, now):
                     continue
                 last_fid[name] = fid
                 got_new = True
@@ -205,7 +231,7 @@ def main() -> int:
                                                          f"{g.lat:.5f},{g.lon:.5f}" if g.fix else "нет")
 
             if not got_new:
-                if now - t_last_frame > 1.0 and cmd.state != "NOFRAME":
+                if now - t_last_frame > noframe_s and cmd.state != "NOFRAME":
                     log.warning("Нет кадров с камер > 1 с — стоп моторов")
                     cmd = Command(state="NOFRAME", reason="no camera frames")
                     link.stop()
