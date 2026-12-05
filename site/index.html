@@ -11,7 +11,7 @@
   Демо без лодки: index.html?demo=1     Другая лодка: index.html?boat=caspianguard-2
   Данные читаются ПУБЛИЧНЫМ ключом (sb_publishable_...): RLS разрешает ему только чтение.
   Секретный ключ сюда не вставлять никогда.
-  Нужны таблицы из supabase/migrations/0001, 0002 и 0003.
+  Нужны таблицы из supabase/migrations/0001, 0002 и 0003, для кадров с камер — бакет camera из 0004.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -222,6 +222,35 @@
   .find .when { font-size: 13px; color: var(--mist); white-space: nowrap; }
   .find.alarm .what { color: var(--danger); }
 
+  /* камеры */
+  .cams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .cam { position: relative; display: block; width: 100%; padding: 0; aspect-ratio: 4 / 3; overflow: hidden; cursor: zoom-in;
+         background: #071219; border: 1px solid var(--line); border-radius: var(--r-s); }
+  .cam:hover { border-color: var(--mist); }
+  .cam img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .3s; }
+  .cam .none { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center; font-size: 13px; color: var(--mist); }
+  .cam .cap { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; gap: 6px; align-items: baseline;
+              padding: 22px 9px 6px; font-size: 13px; text-align: left; background: linear-gradient(transparent, rgba(4, 12, 18, .82)); }
+  .cam .cap b { font-weight: 600; }
+  .cam .cap span { color: var(--mist); font-size: 12px; white-space: nowrap; }
+  .cam.old img { opacity: .45; }
+  .cam.old .cap span { color: var(--warn); }
+
+  /* кадр во весь экран с зумом */
+  .lb { position: fixed; inset: 0; z-index: 3000; background: rgba(4, 12, 18, .97); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .lb[hidden] { display: none; }
+  .lb img { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: grab; max-width: none; -webkit-user-drag: none; image-rendering: auto; }
+  .lb img.drag { cursor: grabbing; }
+  .lb-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+            padding-top: max(10px, env(safe-area-inset-top)); background: linear-gradient(rgba(4, 12, 18, .85), transparent); }
+  .lb-title { font-weight: 650; margin-right: auto; }
+  .lb-title small { display: block; font-weight: 400; font-size: 12px; color: var(--mist); }
+  .lb-bar button { min-width: 42px; min-height: 42px; border-radius: 999px; border: 1px solid var(--line); background: rgba(12, 31, 43, .9); cursor: pointer; font-size: 17px; }
+  .lb-bar button:hover { border-color: var(--mist); }
+  .lb-hint { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 12px; color: var(--mist);
+             background: rgba(12, 31, 43, .8); border-radius: 999px; padding: 4px 12px; white-space: nowrap; pointer-events: none; }
+  @media (max-width: 599px) { .lb-hint { display: none; } }
+
   .foot { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--mist); }
   .foot p { margin: 0 0 6px; }
 
@@ -280,6 +309,18 @@
       </div>
       <ul class="classes" id="classes"></ul>
       <p class="empty" id="classesEmpty">Пока ничего не собрано.</p>
+    </section>
+
+    <section class="group" aria-labelledby="gCam">
+      <h2 id="gCam">Камеры <small>кадр раз в 3 с · нажми, чтобы увеличить</small></h2>
+      <div class="cams">
+        <button type="button" class="cam" data-cam="front" aria-label="Верхняя камера: открыть кадр на весь экран">
+          <img alt="Кадр с верхней камеры" hidden><span class="none">Кадра пока нет</span>
+          <span class="cap"><b>Сверху</b><span data-age></span></span></button>
+        <button type="button" class="cam" data-cam="under" aria-label="Нижняя камера: открыть кадр на весь экран">
+          <img alt="Кадр с нижней камеры" hidden><span class="none">Кадра пока нет</span>
+          <span class="cap"><b>Под водой</b><span data-age></span></span></button>
+      </div>
     </section>
 
     <div id="instruments">
@@ -357,6 +398,18 @@
       <p>Пульс и датчики приходят раз в 10 секунд. Нет пульса дольше 30 секунд — «нет связи». Страница обновляется сама.</p>
     </div>
   </main>
+</div>
+
+<div class="lb" id="lb" hidden role="dialog" aria-modal="true" aria-labelledby="lbTitle">
+  <img id="lbImg" alt="" draggable="false">
+  <div class="lb-bar">
+    <div class="lb-title" id="lbTitle">Камера<small id="lbAge"></small></div>
+    <button type="button" id="lbOut" aria-label="Отдалить">−</button>
+    <button type="button" id="lbIn" aria-label="Приблизить">+</button>
+    <button type="button" id="lbFit" aria-label="Показать кадр целиком">⤢</button>
+    <button type="button" id="lbClose" aria-label="Закрыть">✕</button>
+  </div>
+  <div class="lb-hint">колесо мыши или щипок — зум · перетащить — сдвиг · двойной щелчок — ×2.5 / целиком · Esc — закрыть</div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -723,6 +776,201 @@ $("finds").addEventListener("click", (e) => {
   map.once("moveend", () => m.openPopup());
 });
 
+// ======================================================================== камеры: кадр раз в 3 с + просмотр с зумом
+// Лодка перезаписывает camera/front.jpg и camera/under.jpg (vision/snapshots.py). Бакет публичный, только чтение.
+const CAM_EVERY_MS = 3000;
+const CAM_OLD_S = 15;                       // кадр старше — бледный: лодка перестала присылать
+const CAM_NAMES = { front: "Сверху", under: "Под водой" };
+const cams = { front: { url: null, at: null, got: 0, err: null }, under: { url: null, at: null, got: 0, err: null } };
+const camUrl = (name) => `${SUPABASE_URL}/storage/v1/object/public/camera/${name}.jpg`;
+
+async function refreshCam(name) {
+  const c = cams[name];
+  try {
+    // ?t= и no-store: каждый раз свежий кадр, а не копия из кэша браузера или CDN
+    const r = await fetch(`${camUrl(name)}?t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) {
+      c.err = r.status === 400 || r.status === 404 ? "Кадра пока нет" : `Кадр не загрузился (${r.status})`;
+    } else {
+      const blob = await r.blob();
+      const lm = r.headers.get("last-modified");                 // если сервер его отдаёт — точное время кадра
+      const old = c.url;
+      c.url = URL.createObjectURL(blob);
+      c.at = lm ? Date.parse(lm) : null;
+      c.got = Date.now();
+      c.err = null;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 5000);
+    }
+  } catch {
+    c.err = c.url ? null : "Нет связи с базой";                   // был кадр — оставляем его, он станет бледным
+  }
+  renderCam(name);
+}
+function camAge(name) {
+  const c = cams[name];
+  if (c.at) return (Date.now() - c.at) / 1000;
+  // без Last-Modified о свежести судим по пульсу лодки: нет связи — кадр старый
+  const s = state.status;
+  return s && ago(s.updated_at || s.last_seen) < OFFLINE_AFTER_S ? (Date.now() - c.got) / 1000 : Infinity;
+}
+function renderCam(name) {
+  const c = cams[name];
+  const box = document.querySelector(`.cam[data-cam="${name}"]`);
+  const img = box.querySelector("img");
+  if (c.url && img.dataset.src !== c.url) { img.src = c.url; img.dataset.src = c.url; }
+  img.hidden = !c.url;
+  box.querySelector(".none").textContent = c.url ? "" : (c.err || "Загружаю…");
+  const age = camAge(name);
+  const old = !!c.url && age > CAM_OLD_S;
+  box.classList.toggle("old", old);
+  box.querySelector("[data-age]").textContent = !c.url ? "" : DEMO ? "демо" : old
+    ? (Number.isFinite(age) ? `кадр ${agoText(age)}` : "лодка не в сети") : "сейчас";
+  if (lb.name === name) renderLb();
+}
+const renderCams = () => Object.keys(cams).forEach(renderCam);
+function startCams() {
+  const tick = () => { if (!document.hidden) Object.keys(cams).forEach(refreshCam); };   // вкладка скрыта — не качаем
+  tick();
+  setInterval(tick, CAM_EVERY_MS);
+  document.addEventListener("visibilitychange", tick);
+}
+async function demoCams() {        // ?demo=1: нарисованные кадры, чтобы было видно, как выглядит блок
+  for (const [name, top, bottom] of [["front", "#3d6f86", "#123a4e"], ["under", "#0f5a57", "#06221f"]]) {
+    const cv = Object.assign(document.createElement("canvas"), { width: 640, height: 480 });
+    const g = cv.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 0, 480);
+    grad.addColorStop(0, top); grad.addColorStop(1, bottom);
+    g.fillStyle = grad; g.fillRect(0, 0, 640, 480);
+    g.fillStyle = "rgba(255,255,255,.08)";
+    for (let i = 0; i < 14; i++) g.fillRect(0, 160 + i * 24 + Math.sin(i) * 6, 640, 2);
+    g.fillStyle = "#5ef0c8"; g.beginPath(); g.ellipse(name === "front" ? 410 : 250, 300, 34, 14, .3, 0, 7); g.fill();
+    g.strokeStyle = "#5ef0c8"; g.lineWidth = 2; g.strokeRect(name === "front" ? 360 : 200, 270, 100, 60);
+    g.fillStyle = "#fff"; g.font = "16px sans-serif"; g.fillText(`${name}  демо`, 10, 24);
+    const blob = await new Promise((ok) => cv.toBlob(ok, "image/jpeg", .6));
+    Object.assign(cams[name], { url: URL.createObjectURL(blob), at: Date.now(), got: Date.now(), err: null });
+  }
+  renderCams();
+}
+
+// просмотр во весь экран: колесо мыши / щипок — зум к точке, перетаскивание — сдвиг, двойной щелчок — ×2.5 / целиком
+const lb = { name: null, s: 1, x: 0, y: 0, bw: 0, bh: 0, ptrs: new Map(), pinch: null, lastTap: 0, opener: null };
+const LB_MAX = 8;
+const lbImg = $("lbImg");
+function lbLayout(keep) {
+  const vw = innerWidth, vh = innerHeight;
+  const nw = lbImg.naturalWidth || 640, nh = lbImg.naturalHeight || 480;
+  const k = Math.min(vw / nw, vh / nh);
+  const bw = nw * k, bh = nh * k;
+  if (keep && lb.bw) {                       // окно поменялось — сохраняем зум относительно центра
+    const cx = (vw / 2 - lb.x) / (lb.bw * lb.s), cy = (vh / 2 - lb.y) / (lb.bh * lb.s);
+    lb.bw = bw; lb.bh = bh;
+    lb.x = vw / 2 - cx * bw * lb.s; lb.y = vh / 2 - cy * bh * lb.s;
+  } else {
+    lb.bw = bw; lb.bh = bh; lb.s = 1;
+  }
+  lbImg.style.width = `${bw}px`; lbImg.style.height = `${bh}px`;
+  lbClamp(); lbApply();
+}
+function lbClamp() {
+  const vw = innerWidth, vh = innerHeight, w = lb.bw * lb.s, h = lb.bh * lb.s;
+  lb.x = w <= vw ? (vw - w) / 2 : Math.min(0, Math.max(vw - w, lb.x));
+  lb.y = h <= vh ? (vh - h) / 2 : Math.min(0, Math.max(vh - h, lb.y));
+}
+const lbApply = () => { lbImg.style.transform = `translate(${lb.x}px, ${lb.y}px) scale(${lb.s})`; };
+function lbZoom(f, px = innerWidth / 2, py = innerHeight / 2) {
+  const s = Math.min(LB_MAX, Math.max(1, lb.s * f));
+  const k = s / lb.s;
+  lb.x = px - (px - lb.x) * k;
+  lb.y = py - (py - lb.y) * k;
+  lb.s = s;
+  lbClamp(); lbApply();
+}
+function renderLb() {
+  const c = cams[lb.name];
+  if (c.url && lbImg.dataset.src !== c.url) { lbImg.src = c.url; lbImg.dataset.src = c.url; }
+  const age = camAge(lb.name);
+  $("lbTitle").firstChild.textContent = `Камера: ${CAM_NAMES[lb.name].toLowerCase()}`;
+  $("lbAge").textContent = DEMO ? "демо" : !c.url ? "кадра нет" : age > CAM_OLD_S
+    ? (Number.isFinite(age) ? `кадр ${agoText(age)}` : "лодка не в сети: последний кадр") : "обновляется каждые 3 с";
+}
+function openLb(name, opener) {
+  if (!cams[name].url) return;
+  lb.name = name; lb.opener = opener;
+  $("lb").hidden = false;
+  document.body.style.overflow = "hidden";
+  renderLb();
+  if (lbImg.complete && lbImg.naturalWidth) lbLayout(false); else lbImg.onload = () => { lbImg.onload = null; lbLayout(false); };
+  $("lbClose").focus();
+}
+function closeLb() {
+  $("lb").hidden = true;
+  document.body.style.overflow = "";
+  lb.name = null; lb.ptrs.clear(); lb.pinch = null;
+  lb.opener?.focus();
+}
+document.querySelectorAll(".cam").forEach((b) => b.addEventListener("click", () => openLb(b.dataset.cam, b)));
+$("lbClose").addEventListener("click", closeLb);
+$("lbIn").addEventListener("click", () => lbZoom(1.5));
+$("lbOut").addEventListener("click", () => lbZoom(1 / 1.5));
+$("lbFit").addEventListener("click", () => lbLayout(false));
+addEventListener("resize", () => { if (lb.name) lbLayout(true); });
+$("lb").addEventListener("wheel", (e) => {
+  e.preventDefault();
+  lbZoom(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), e.clientX, e.clientY);
+}, { passive: false });
+lbImg.addEventListener("pointerdown", (e) => {
+  lbImg.setPointerCapture(e.pointerId);
+  lb.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lbImg.classList.add("drag");
+  if (lb.ptrs.size === 2) {
+    const [a, b] = [...lb.ptrs.values()];
+    lb.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  }
+  if (e.pointerType !== "mouse" && lb.ptrs.size === 1) {      // двойное касание пальцем
+    const now = Date.now();
+    if (now - lb.lastTap < 300) { lb.s > 1.01 ? lbLayout(false) : lbZoom(2.5, e.clientX, e.clientY); lb.lastTap = 0; }
+    else lb.lastTap = now;
+  }
+});
+lbImg.addEventListener("pointermove", (e) => {
+  const p = lb.ptrs.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (lb.ptrs.size === 2 && lb.pinch) {                          // щипок: зум к середине между пальцами + сдвиг
+    const [a, b] = [...lb.ptrs.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    lb.x += mx - lb.pinch.mx; lb.y += my - lb.pinch.my;
+    lbZoom(d / (lb.pinch.d || d), mx, my);
+    lb.pinch = { d, mx, my };
+  } else if (lb.ptrs.size === 1) {
+    lb.x += dx; lb.y += dy;
+    lbClamp(); lbApply();
+  }
+});
+const lbUp = (e) => {
+  lb.ptrs.delete(e.pointerId);
+  if (lb.ptrs.size < 2) lb.pinch = null;
+  if (!lb.ptrs.size) lbImg.classList.remove("drag");
+};
+lbImg.addEventListener("pointerup", lbUp);
+lbImg.addEventListener("pointercancel", lbUp);
+lbImg.addEventListener("dblclick", (e) => { lb.s > 1.01 ? lbLayout(false) : lbZoom(2.5, e.clientX, e.clientY); });
+$("lb").addEventListener("click", (e) => { if (e.target.id === "lb") closeLb(); });   // щелчок по пустому фону
+document.addEventListener("keydown", (e) => {
+  if (!lb.name) return;
+  if (e.key === "Escape") { e.stopImmediatePropagation(); closeLb(); }
+  else if (e.key === "+" || e.key === "=") lbZoom(1.5);
+  else if (e.key === "-") lbZoom(1 / 1.5);
+  else if (e.key === "0") lbLayout(false);
+  else if (e.key === "Tab") {                                     // фокус не уходит из окна просмотра
+    const f = [...$("lb").querySelectorAll("button")];
+    const i = f.indexOf(document.activeElement);
+    e.preventDefault();
+    f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+  }
+}, true);
+
 function renderAll() { drawMap(); renderInstruments(); renderFinds(); }
 
 // ======================================================================== данные из Supabase
@@ -832,13 +1080,16 @@ function loadDemo() {
 }
 
 renderStatus();
-if (DEMO) loadDemo();
-else loadLive().catch((e) => {
-  state.error = `Не удалось подключиться к Supabase: ${e?.message || e}. Проверь интернет.`;
-  state.loaded = true;
-  renderAll();
-});
-setInterval(renderStatus, 1000);    // «N с назад» и переход в «нет связи» без новых данных
+if (DEMO) { loadDemo(); demoCams(); }
+else {
+  loadLive().catch((e) => {
+    state.error = `Не удалось подключиться к Supabase: ${e?.message || e}. Проверь интернет.`;
+    state.loaded = true;
+    renderAll();
+  });
+  startCams();
+}
+setInterval(() => { renderStatus(); renderCams(); }, 1000);    // «N с назад» и переход в «нет связи» без новых данных
 setInterval(renderFinds, 30000);    // время у находок
 </script>
 </body>

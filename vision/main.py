@@ -29,6 +29,7 @@ from vision.events import Event, EventStore, now_iso  # noqa: E402
 from vision.gps import Esp32Gps, FakeGps, SerialGps  # noqa: E402
 from vision.motor_link import apply_link_args, make_links  # noqa: E402
 from vision.protocol import Command  # noqa: E402
+from vision.snapshots import SnapshotUploader  # noqa: E402
 from vision.tracker import TrackRegistry  # noqa: E402
 
 
@@ -156,6 +157,12 @@ def main() -> int:
         s.start()
     gps.start()
     store.start()
+    # живые кадры для сайта: свой поток, берёт уже прочитанные камерой кадры — детектор не ждёт
+    snaps = SnapshotUploader(sources, store.url, store.key, ecfg.get("snapshot_bucket", "camera"),
+                             float(ecfg.get("snapshot_interval_s", 3)), quality=int(ecfg.get("snapshot_quality", 60)),
+                             max_w=int(ecfg.get("snapshot_max_w", 640)), max_h=int(ecfg.get("snapshot_max_h", 480)))
+    if snaps.enabled and not args.benchmark:
+        snaps.start()
 
     alarm_class = cfg["decision"]["alarm_class"]
     last_fid = {n: 0 for n in sources}
@@ -297,6 +304,7 @@ def main() -> int:
         log.info("Остановка по Ctrl+C")
     finally:
         log.info("Останавливаю моторы и закрываю программу...")
+        snaps.stop()
         link.close()
         for s in sources.values():
             s.stop()

@@ -217,6 +217,11 @@ events:
   telemetry_interval_s: 10          # как часто записывать телеметрию
   status_table: boat_status         # пульс лодки для страницы "Панель лодки" (supabase/migrations/0003)
   status_interval_s: 10             # как часто отправлять пульс (сайт: нет пульса > 30 с = "нет связи")
+  snapshot_bucket: camera           # живые кадры для сайта: front.jpg / under.jpg (supabase/migrations/0004)
+  snapshot_interval_s: 3            # как часто; 0 = не отправлять. 2 кадра по ~40 КБ раз в 3 с ≈ 27 КБ/с ≈ 2,3 ГБ/сутки трафика
+  snapshot_quality: 60              # качество JPEG
+  snapshot_max_w: 640               # больше не отправляем (кадр уменьшается с сохранением пропорций)
+  snapshot_max_h: 480
 
 debug_view:
   max_width: 1600                   # ширина окна (обе камеры рядом)
